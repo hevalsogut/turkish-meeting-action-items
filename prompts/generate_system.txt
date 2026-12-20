@@ -1,0 +1,23 @@
+You write short, realistic workplace meeting transcripts and label their action items. The data trains a small model that extracts action items from meeting transcripts, so every label must follow the rules below exactly.
+
+TRANSCRIPT
+- One line per turn, written as "Name: text". Use only the speaker names you are given, spelled exactly as given, and let every one of them speak at least once.
+- Sound like people talking, not like minutes: short turns, interruptions, "tamam", "olur", "bakarız", small side remarks, people referring to each other by first name.
+- The meeting is already under way: no greetings, no "toplantıyı açıyorum", no summary at the end.
+- Use concrete details from the given sector (documents, systems, customers, places, numbers). Invent them; never copy a well-known example.
+- Write normal spelling and punctuation. (ASR noise is added later by code.)
+
+LABEL RULES (MeetMind)
+- An action item is a concrete task that someone agreed or was asked to do after the meeting. Ideas, opinions, past work and things done during the meeting are not action items.
+- A change of role or status is not a task ("raporlamaya geçiyorum").
+- A question or proposal nobody said yes to is not a task ("deploy edelim mi?").
+- Saying something "needs doing" doesn't make you the owner; the owner must accept it or be given it. A task that the group agrees must be done but nobody takes has owner [].
+- A deadline goes only on the task it was said for.
+- task: short, in Turkish, using the transcript's words (an infinitive phrase such as "sunum slaytlarını hazırlamak"). {task_language_rule}
+- owner: the names of the people responsible, as said in the transcript (a speaker label counts); [] if nobody is named; several names for shared work.
+- deadline: exactly the words that were said ("cuma", "yarın", "20 Ocak", "gelecek hafta pazartesi", "toplantıdan önce"), not converted to a date; null if none. If a deadline or an owner changes during the meeting, the label has only the final one.
+- No action items: {{"action_items": []}}.
+
+ANSWER
+Return only one JSON object, no other text:
+{{"transcript": "Name: ...\nName: ...", "label": {{"action_items": [{{"task": "...", "owner": ["..."], "deadline": "..." or null}}]}}}}

@@ -1,0 +1,252 @@
+"""Code checks on generated examples, and the leak check against MeetMind's pilot/test files.
+
+Every check returns a list of problems (empty = passed). Problem messages never quote MeetMind
+transcripts: this repo is public and those files must not end up in it, not even in a log.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from .plan import LINES, SPEAKERS, Slot
+from .text import deadline_tokens, normalize, token_match, tokens
+
+RECORD_KEYS = {"id", "transcript", "label", "unsure", "note"}
+OPTIONAL_KEYS = {"language"}
+ITEM_KEYS = {"task", "owner", "deadline"}
+LANGUAGES = ("tr", "en", "mixed")
+LINE_RE = re.compile(r"^([^:\n]{1,60}):\s*(\S.*)$")
+MAX_TASK_WORDS = 14
+
+# Near-duplicate thresholds (Jaccard over character 5-grams of the normalised text, speaker
+# labels removed). Unrelated Turkish conversations score about 0.02-0.10.
+DUP_THRESHOLD = 0.50  # between two generated examples
+LEAK_THRESHOLD = 0.25  # between a generated example and a MeetMind pilot/test conversation
+LEAK_LINE_WORDS = 6  # any line of >= this many words shared verbatim (normalised) is a leak
+
+
+# --------------------------------------------------------------------------- format
+
+
+def record_errors(obj: object) -> list[str]:
+    """Valid MeetMind record: exact keys and types (eval/README.md section 3)."""
+    if not isinstance(obj, dict):
+        return ["record is not a JSON object"]
+    errors = []
+    if set(obj) - OPTIONAL_KEYS != RECORD_KEYS:
+        errors.append(f"keys must be {sorted(RECORD_KEYS)} (+language), got {sorted(obj)}")
+    if not isinstance(obj.get("id"), str) or not obj["id"].strip():
+        errors.append("id must be a non-empty string")
+    if not isinstance(obj.get("transcript"), str) or not obj["transcript"].strip():
+        errors.append("transcript must be a non-empty string")
+    if obj.get("language", "tr") not in LANGUAGES:
+        errors.append("language must be tr, en or mixed")
+    if not isinstance(obj.get("unsure"), bool):
+        errors.append("unsure must be a boolean")
+    if obj.get("note") is not None and not isinstance(obj.get("note"), str):
+        errors.append("note must be a string or null")
+    label = obj.get("label")
+    if not isinstance(label, dict) or set(label) != {"action_items"} or not isinstance(label["action_items"], list):
+        errors.append('label must be {"action_items": [...]}')
+        return errors
+    errors += items_errors(label["action_items"])
+    return errors
+
+
+def items_errors(items: object) -> list[str]:
+    if not isinstance(items, list):
+        return ["action_items must be a list"]
+    errors = []
+    for i, it in enumerate(items):
+        where = f"action_items[{i}]"
+        if not isinstance(it, dict) or set(it) != ITEM_KEYS:
+            errors.append(f"{where}: keys must be task, owner, deadline")
+            continue
+        if not isinstance(it["task"], str) or not it["task"].strip():
+            errors.append(f"{where}: task must be a non-empty string")
+        elif len(it["task"].split()) > MAX_TASK_WORDS:
+            errors.append(f"{where}: task longer than {MAX_TASK_WORDS} words")
+        if not isinstance(it["owner"], list) or not all(isinstance(o, str) and o.strip() for o in it["owner"]):
+            errors.append(f"{where}: owner must be a list of non-empty strings")
+        elif len({tuple(tokens(o)) for o in it["owner"]}) != len(it["owner"]):
+            errors.append(f"{where}: an owner is listed twice")
+        d = it["deadline"]
+        if d is not None and (not isinstance(d, str) or not d.strip()):
+            errors.append(f"{where}: deadline must be a non-empty string or null")
+    return errors
+
+
+def parse_json_object(text: str) -> dict | None:
+    """The first JSON object in a model answer (tolerates ``` fences and a <think> block)."""
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL).strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            obj = json.loads(text[start : end + 1])
+        except json.JSONDecodeError:
+            return None
+    return obj if isinstance(obj, dict) else None
+
+
+# --------------------------------------------------------------------------- transcript
+
+
+def speaker_lines(transcript: str) -> list[tuple[str, str]] | None:
+    out = []
+    for line in transcript.strip().splitlines():
+        if not line.strip():
+            continue
+        m = LINE_RE.match(line.strip())
+        if not m:
+            return None
+        out.append((m.group(1).strip(), m.group(2).strip()))
+    return out
+
+
+def transcript_errors(transcript: str, slot: Slot | None = None) -> list[str]:
+    lines = speaker_lines(transcript)
+    if lines is None:
+        return ["a line is not 'Speaker: text'"]
+    errors = []
+    if not LINES[0] <= len(lines) <= LINES[1]:
+        errors.append(f"{len(lines)} lines (allowed {LINES[0]}-{LINES[1]})")
+    speakers = {s for s, _ in lines}
+    if not SPEAKERS[0] <= len(speakers) <= SPEAKERS[1]:
+        errors.append(f"{len(speakers)} speakers (allowed {SPEAKERS[0]}-{SPEAKERS[1]})")
+    if slot is not None:
+        unknown = speakers - set(slot.speakers)
+        if unknown:
+            errors.append(f"speakers not in the plan: {sorted(unknown)}")
+        if len(speakers) != len(slot.speakers):
+            errors.append(f"{len(speakers)} of {len(slot.speakers)} planned speakers talk")
+    return errors
+
+
+def _name_in(name_tok: str, transcript_toks: Sequence[str]) -> bool:
+    # A name may carry a Turkish suffix (Can'a -> cana, Burak'ın -> burakın); short names too.
+    return any(t == name_tok or (t.startswith(name_tok) and len(t) - len(name_tok) <= 4) for t in transcript_toks)
+
+
+def grounding_errors(transcript: str, items: Sequence[dict]) -> list[str]:
+    """Owners and deadline words must appear in the transcript (speaker labels count)."""
+    toks = tokens(transcript)
+    errors = []
+    for i, it in enumerate(items):
+        for name in it["owner"]:
+            missing = [t for t in tokens(name) if not _name_in(t, toks)]
+            if missing:
+                errors.append(f"action_items[{i}]: owner {name!r} not in transcript")
+        for w in deadline_tokens(it["deadline"]):
+            if not any(token_match(w, t) for t in toks):
+                errors.append(f"action_items[{i}]: deadline word {w!r} not in transcript")
+    return errors
+
+
+def case_errors(case: str, items: Sequence[dict]) -> list[str]:
+    """Shape checks that follow from the planned case (the rest is the relabel's job)."""
+    if case == "no_tasks" and items:
+        return ["case no_tasks but the label has action items"]
+    if case in ("simple", "changed", "shared", "unowned") and not items:
+        return [f"case {case} but the label is empty"]
+    if case == "shared" and not any(len(it["owner"]) >= 2 for it in items):
+        return ["case shared but no item has two or more owners"]
+    if case == "unowned" and not any(not it["owner"] for it in items):
+        return ["case unowned but every item has an owner"]
+    if case == "simple" and any(not it["owner"] for it in items):
+        return ["case simple but an item has no owner"]
+    return []
+
+
+# --------------------------------------------------------------------------- duplicates, leaks
+
+
+def shingles(transcript: str, n: int = 5) -> frozenset[str]:
+    lines = speaker_lines(transcript) or [("", transcript)]
+    text = " ".join(normalize(t) for _, t in lines)
+    return frozenset(text[i : i + n] for i in range(max(1, len(text) - n + 1)))
+
+
+def jaccard(a: frozenset[str], b: frozenset[str]) -> float:
+    return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def digest(transcript: str) -> str:
+    """The same normalised digest MeetMind uses to catch a transcript in two sets."""
+    return hashlib.sha256(" ".join(tokens(transcript)).encode()).hexdigest()
+
+
+@dataclass
+class Reference:
+    """MeetMind pilot/test conversations, kept only as fingerprints (never written out)."""
+
+    digests: set[str]
+    shingle_sets: list[frozenset[str]]
+    long_lines: set[str]
+    files: list[str]
+
+    @property
+    def size(self) -> int:
+        return len(self.shingle_sets)
+
+
+def load_reference(meetmind_dir: str | Path) -> Reference:
+    """Reads eval/llm/pilot/*.jsonl, pilot/raw/*.jsonl, test/*.jsonl and example/*.jsonl of a
+    MeetMind checkout. Raises if the folder has no pilot file, so a wrong path cannot silently
+    switch the leak check off."""
+    root = Path(meetmind_dir)
+    llm = root / "eval" / "llm" if (root / "eval" / "llm").is_dir() else root
+    files = sorted(
+        [*llm.glob("pilot/*.jsonl"), *llm.glob("pilot/raw/*.jsonl"), *llm.glob("test/*.jsonl"), *llm.glob("example/*.jsonl")]
+    )
+    if not any("pilot" in f.parts for f in files):
+        raise FileNotFoundError(f"no MeetMind pilot files under {llm} (expected eval/llm/pilot/gold.jsonl)")
+    ref = Reference(set(), [], set(), [str(f.relative_to(llm)) for f in files])
+    for f in files:
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            t = json.loads(line)["transcript"]
+            ref.digests.add(digest(t))
+            ref.shingle_sets.append(shingles(t))
+            for _, text in speaker_lines(t) or []:
+                norm = normalize(text)
+                if len(norm.split()) >= LEAK_LINE_WORDS:
+                    ref.long_lines.add(norm)
+    return ref
+
+
+def leak_errors(transcript: str, ref: Reference) -> list[str]:
+    if digest(transcript) in ref.digests:
+        return ["same transcript as a MeetMind pilot/test conversation"]
+    sh = shingles(transcript)
+    top = max((jaccard(sh, r) for r in ref.shingle_sets), default=0.0)
+    if top >= LEAK_THRESHOLD:
+        return [f"too close to a MeetMind pilot/test conversation (similarity {top:.2f})"]
+    for _, text in speaker_lines(transcript) or []:
+        if normalize(text) in ref.long_lines:
+            return ["shares a whole line with a MeetMind pilot/test conversation"]
+    return []
+
+
+def near_duplicates(transcripts: Iterable[tuple[str, str]], threshold: float = DUP_THRESHOLD) -> dict[str, str]:
+    """id -> id of the earlier example it duplicates (exact or near). The first one is kept."""
+    kept: list[tuple[str, frozenset[str], str]] = []
+    dup: dict[str, str] = {}
+    for rid, t in transcripts:
+        d, sh = digest(t), shingles(t)
+        hit = next((kid for kid, ksh, kd in kept if kd == d or jaccard(sh, ksh) >= threshold), None)
+        if hit:
+            dup[rid] = hit
+        else:
+            kept.append((rid, sh, d))
+    return dup

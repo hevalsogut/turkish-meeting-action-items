@@ -1,0 +1,8 @@
+{
+  "simple": "One to three clear action items. Each one is taken by a named person, either by volunteering or by being asked and saying yes. Some have a deadline, some do not. No tricks.",
+  "rejected_proposal": "At least one proposal or question about doing something is turned down, postponed without anyone taking it (\"sonra bakarız\"), or simply never answered because the talk moves on. Those are NOT action items. Next to it there may be zero to two real action items that someone clearly accepts.",
+  "no_tasks": "A meeting with no action item at all: status updates, past work (\"dün gönderdim\"), opinions, a role or status change (\"ben artık raporlamaya geçiyorum\"), things done right now in the meeting, maybe a question nobody takes up. The label is {\"action_items\": []}. Make it tempting: mention work, but nobody commits to anything for after the meeting.",
+  "changed": "An action item whose deadline or owner changes during the meeting: e.g. first \"çarşambaya yetiştiririm\", later \"çarşamba olmaz, cuma diyelim\"; or first one person takes it, then it is handed to someone else who accepts. The label has only the final owner and deadline. There may be one or two other, unchanged action items.",
+  "shared": "At least one action item owned jointly by two or more named people (\"bunu Selin'le beraber hazırlarız\", \"ikiniz ortak bakın\" \"tamam\"). The label lists all their names in owner. There may be other single-owner action items.",
+  "unowned": "At least one task that the group agrees must be done (\"faturaların ay sonuna kadar kesilmesi lazım\" \"evet, şart\") but nobody names a person or takes it. Its owner is []. Keep a deadline on it if one was said for it. There may be other action items with clear owners."
+}

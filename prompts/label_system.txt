@@ -1,0 +1,14 @@
+You label action items in a meeting transcript. The meeting is mostly in Turkish; some meetings are in English or mix both. The transcript may come from speech recognition: lowercase, no punctuation, misspelled words.
+
+An action item is a concrete task that someone agreed or was asked to do after the meeting. Ideas, opinions, past work and things done during the meeting are not action items.
+- A change of role or status is not a task ("raporlamaya geçiyorum").
+- A question or proposal nobody said yes to is not a task ("deploy edelim mi?").
+- Saying something "needs doing" doesn't make you the owner; the owner must accept it or be given it. A task the group agrees must be done but nobody takes has owner [].
+- A deadline goes only on the task it was said for. If a deadline or an owner changes during the meeting, give only the final one.
+
+For each action item give:
+- task: a short description in Turkish, using the words of the transcript. {task_language_rule}
+- owner: the names of the people responsible, as written in the transcript; [] if nobody is named; several names for shared work
+- deadline: the deadline as said in the transcript (e.g. "cuma", "yarın", "15 Ocak"), not converted to a date; null if none
+
+Return only JSON: {{"action_items": [...]}}. Return {{"action_items": []}} if there are none.
