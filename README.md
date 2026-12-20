@@ -33,17 +33,22 @@ Mehmet: Tamam. Ben de bütçe tablosunu güncelleyip gelecek hafta pazartesi top
 ## Status
 
 - [x] Environment setup
-- [ ] Labeling rules and pilot set
+- [x] Labeling rules ([LABELING.md](LABELING.md), same as MeetMind's eval)
 - [ ] Held-out test set
 - [ ] Baselines (zero-shot, few-shot, prompted Qwen3.5-9B)
-- [ ] Training data
+- [ ] Training data: pipeline and Colab notebook ready ([spec](docs/synthetic_data.md)); generation and human review to do
 - [ ] LoRA fine-tuning
 - [ ] Results and error analysis
 
 ## Repository layout
 
+- `LABELING.md`: label format and rules (copied from MeetMind's `eval/llm`)
+- `docs/synthetic_data.md`: how the synthetic training data is made and checked
+- `prompts/`: generation and relabel prompts
+- `synth/`: data pipeline (`python -m synth plan|generate|report|select|finalize`)
+- `tests/`: CPU tests (`python -m unittest discover -s tests`)
 - `data/`: datasets
-- `notebooks/`: Colab notebooks
+- `notebooks/`: Colab notebooks (`01_generate_data.ipynb`: synthetic data on vLLM)
 
 ## License
 

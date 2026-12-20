@@ -47,3 +47,6 @@ wandb/
 .DS_Store
 .idea/
 .vscode/
+
+# Synthetic data work files (raw model output, resumable state; see docs/synthetic_data.md)
+data/work/

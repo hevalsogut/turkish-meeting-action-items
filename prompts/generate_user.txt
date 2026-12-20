@@ -1,0 +1,9 @@
+Write one meeting transcript and its label.
+
+- Sector / setting: {sector}
+- Speakers ({n_speakers}): {speakers}
+- Length: exactly {n_lines} lines
+- Language: {language_instruction}
+- Situation to show: {case_description}
+
+Pick the topic yourself within the sector; make it specific. Vary how tasks are taken ("ben bakarım", "sen halleder misin?" "olur", "bunu Kaan alsın" "tamam") and how deadlines are said.
