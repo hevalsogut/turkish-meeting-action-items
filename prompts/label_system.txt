@@ -7,8 +7,8 @@ An action item is a concrete task that someone agreed or was asked to do after t
 - A deadline goes only on the task it was said for. If a deadline or an owner changes during the meeting, give only the final one.
 
 For each action item give:
-- task: a short description in Turkish, using the words of the transcript. {task_language_rule}
+- task: a short description using the words of the transcript. {task_language_rule}
 - owner: the names of the people responsible, as written in the transcript; [] if nobody is named; several names for shared work
-- deadline: the deadline as said in the transcript (e.g. "cuma", "yarın", "15 Ocak"), not converted to a date; null if none
+- deadline: the deadline as said in the transcript (e.g. "cuma", "yarın", "15 Ocak", "Friday", "end of day"), in the language it was said, never translated, not converted to a date; null if none
 
 Return only JSON: {{"action_items": [...]}}. Return {{"action_items": []}} if there are none.

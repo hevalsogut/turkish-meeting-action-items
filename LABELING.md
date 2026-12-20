@@ -20,7 +20,7 @@ One JSON object per line (UTF-8):
 | `transcript` | `Speaker: text` lines, as MeetMind exports them |
 | `language` | optional: `tr` (default), `en` or `mixed` |
 | `label.action_items` | `[]` when the meeting has none (keep such meetings: they test false alarms) |
-| `task` | short, in Turkish, using the transcript's words |
+| `task` | short, using the transcript's words, in the conversation's language (see "Task language") |
 | `owner` | names as said in the transcript; `[]` if nobody is named; several names for shared work |
 | `deadline` | as said (`"cuma"`, `"yarın"`, `"20 Ocak"`), not converted to a date; `null` if none |
 | `unsure` | `true` when the labeller was not sure (e.g. "sonra bakarız") |
@@ -40,6 +40,33 @@ Ideas, opinions, past work and things done during the meeting are not action ite
   given it.
 - A deadline goes only on the task it was said for.
 
+## Task language
+
+Write `task` in the language of the conversation; keep `deadline` exactly as spoken.
+
+| Conversation | `task` | `deadline` |
+|---|---|---|
+| Turkish (`tr`) | Turkish: `"sunum slaytlarını hazırlamak"` | as said: `"cuma"` |
+| English (`en`) | English: `"prepare the presentation slides"` | as said: `"Friday"`, `"by end of day"` |
+| Mixed (`mixed`) | the language of the sentence where the task was said (or given and accepted) | as said, in whatever language it was said |
+
+Mixed example:
+
+```text
+Selin: Kaan, can you send the invoice to the client today?
+Kaan: Sure. Ben de yarın sözleşmeyi Murat'a ileteceğim.
+```
+
+```json
+{"action_items": [
+  {"task": "send the invoice to the client", "owner": ["Kaan"], "deadline": "today"},
+  {"task": "sözleşmeyi Murat'a iletmek", "owner": ["Kaan"], "deadline": "yarın"}]}
+```
+
+When a task is asked in one language and accepted in the other, use the sentence that says what
+the task is (usually the request). A deadline is never translated, even when it is said in a
+different language from the task (`"task": "raporu göndermek", "deadline": "end of day"`).
+
 ## How labels are compared (why the wording matters)
 
 MeetMind matches a predicted task to a gold task by the words they share, up to Turkish
@@ -51,8 +78,9 @@ with the words that were said.
 
 ## Notes for this repo
 
-- English meetings: the rule says `task` is in Turkish. We follow it as written (the prompts ask
-  for a Turkish task for every language). If MeetMind's English gold labels end up written in
-  English, change `TASK_LANGUAGE_RULE` in `synth/prompts.py` and this note together.
+- Task language is the one rule that differs from MeetMind's text, which says `task` is in
+  Turkish (see "Task language"). MeetMind's English and mixed gold labels must follow the same
+  rule, or English tasks will not match in its evaluation (its matcher compares words; it does not
+  translate).
 - Generated data is never marked `unsure`: an example the model is not sure about is dropped,
   not kept with a flag.

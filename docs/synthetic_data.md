@@ -87,7 +87,14 @@ plan ──> generate (T=0.9) ──> noise (code, 20 %) ──> code checks ─
    - valid JSON with exactly MeetMind's keys and types; task ≤ 14 words; no owner listed twice;
    - every line is `Speaker: text`; 3–12 lines; 2–4 speakers, all of them planned, all talking;
    - **owners appear in the transcript** (speaker labels count; Turkish suffixes allowed: `Can'a`);
-   - **deadline words appear in the transcript** (up to suffixes; `kadar` and the like ignored);
+   - **deadline words appear in the transcript** (up to suffixes; `kadar` and the like ignored), so a
+     translated deadline fails: deadlines stay as spoken, in whatever language they were said;
+   - **task language** (LABELING.md, "Task language"): Turkish tasks in `tr` meetings, English in
+     `en`. In `mixed` meetings a task must be in the language of the sentence it shares the most words
+     with, and a task that shares no words with any sentence (a translation) fails. A small heuristic
+     guesses the language (Turkish letters and endings vs English function words); a task too short
+     to tell never fails. In noisy transcripts there is no punctuation, so the whole line is the
+     sentence;
    - the label fits the case (no_tasks → empty; shared → an item with ≥ 2 owners; unowned → an
      item with owner `[]`; simple → every item owned);
    - **not close to MeetMind's pilot/test files** (below).
@@ -157,7 +164,9 @@ python -m synth finalize --meetmind ../meet-mind
   they can share an error and still agree (e.g. both treat a proposal as accepted). The human
   review (150 examples) is the real quality check. If its drop or fix rate is high, change the
   prompts and generate again rather than training on the rest.
-- **English tasks are written in Turkish,** as MeetMind's rule says (LABELING.md). This is
+- **Tasks are in the conversation's language** (LABELING.md, "Task language"), unlike MeetMind's
+  written rule (Turkish tasks). MeetMind's English and mixed gold labels must follow the same rule;
+  its matcher compares words and does not translate. This is
   worth confirming with the MeetMind labellers before the English test meetings are labelled.
 - **Noise is synthetic.** It looks like Whisper drafts but is not; real MeetMind transcripts would
   be better for the noisy 20 %, but they are private and must not be used here.

@@ -10,14 +10,19 @@ from .plan import Slot
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
-# MeetMind: "task: short, in Turkish, using the transcript's words", for every language.
-# See LABELING.md ("Notes for this repo") before changing it.
-TASK_LANGUAGE_RULE = "Write the task in Turkish even when the meeting is in English."
+# Tasks are written in the conversation's language (LABELING.md, "Task language"); deadlines stay
+# exactly as spoken. Change this, LABELING.md and tests/test_synth.py together.
+TASK_LANGUAGE_RULE = (
+    "Write each task in the language of the conversation: Turkish tasks for a Turkish meeting, English "
+    "tasks for an English meeting. In a meeting that mixes Turkish and English, write each task in the "
+    "language of the sentence where that task was said (or given and accepted). Never translate the "
+    "deadline: keep it in the words and the language that were spoken."
+)
 
 LANGUAGE_INSTRUCTIONS = {
     "tr": "Turkish, as spoken in a Turkish office (English tech/business words are fine where Turkish people use them: deploy, PR, toplantı linki, deadline).",
-    "en": "English (the speakers may have Turkish names; an international or Turkish team talking English). The task in the label is still in Turkish.",
-    "mixed": "Turkish and English mixed (code-switching): some turns in English, some in Turkish, and some sentences switch in the middle. The task in the label is in Turkish.",
+    "en": "English (the speakers may have Turkish names; an international or Turkish team talking English). Tasks in the label are in English.",
+    "mixed": "Turkish and English mixed (code-switching): some turns in English, some in Turkish, and some sentences switch in the middle. Each task in the label is in the language of the sentence where it was said; when there are tasks, have at least one said in English and, if there are several, one said in Turkish.",
 }
 
 ITEM_SCHEMA = {

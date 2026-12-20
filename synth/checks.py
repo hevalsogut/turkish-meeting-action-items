@@ -152,6 +152,68 @@ def grounding_errors(transcript: str, items: Sequence[dict]) -> list[str]:
     return errors
 
 
+# ------------------------------------------------------------------ task language (LABELING.md)
+
+_TR_LETTERS = set("çğıöşü")
+_TR_WORDS = frozenset(
+    "ve ile için bir bu şu da de ben sen biz siz onu bunu şunu mı mi mu mü ama gibi kadar sonra önce olarak lazım tamam".split()
+)
+_EN_WORDS = frozenset(
+    "the a an to of for and with by on in at from about this that these those it is are be will can "
+    "our their your my all new up out".split()
+)
+_TR_ENDING = re.compile(r"(m[ae]k|m[ae]s[ıi]|y[ae]c[ae]k|[ıiuü]yor|[ae]c[ae]ğ[ıi]m|l[ae]r[ıi]n?[ıi]?|d[ıiuü]m)$")
+_EN_ENDING = re.compile(r"(ing|tion|ed|ly)$")
+_SENTENCE = re.compile(r"(?<=[.?!])\s+")
+
+
+def guess_language(text: str) -> str | None:
+    """"tr", "en", or None when there is too little to tell. A small heuristic for task-sized
+    texts: Turkish letters, Turkish infinitive/verb endings and function words vs English ones."""
+    tr = en = 0
+    for w in tokens(text):
+        if _TR_LETTERS & set(w) or w in _TR_WORDS or _TR_ENDING.search(w):
+            tr += 1
+        elif w in _EN_WORDS or _EN_ENDING.search(w):
+            en += 1
+    if tr == en:
+        return None
+    return "tr" if tr > en else "en"
+
+
+def _sentences(transcript: str) -> list[str]:
+    out = []
+    for _, text in speaker_lines(transcript) or []:
+        out += [s for s in _SENTENCE.split(text) if s.strip()]
+    return out
+
+
+def task_language_errors(transcript: str, language: str, items: Sequence[dict]) -> list[str]:
+    """Tasks are in the conversation's language; in a mixed meeting, in the language of the
+    sentence the task comes from (the sentence most similar to the task). Deadlines are not
+    checked here: they stay as spoken, in any language. Unclear guesses never fail."""
+    from .text import similarity
+
+    errors = []
+    sentences = _sentences(transcript) if language == "mixed" else []
+    for i, it in enumerate(items):
+        got = guess_language(it["task"])
+        if got is None:
+            continue
+        if language in ("tr", "en"):
+            want = language
+        else:
+            best = max(sentences, key=lambda s: similarity(it["task"], s), default="")
+            if not best or similarity(it["task"], best) == 0:
+                # a translated task shares no words with the sentence it came from
+                errors.append(f"action_items[{i}]: task shares no words with any sentence (translated?)")
+                continue
+            want = guess_language(best)
+        if want and got != want:
+            errors.append(f"action_items[{i}]: task looks {got}, expected {want}")
+    return errors
+
+
 def case_errors(case: str, items: Sequence[dict]) -> list[str]:
     """Shape checks that follow from the planned case (the rest is the relabel's job)."""
     if case == "no_tasks" and items:

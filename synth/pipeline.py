@@ -69,6 +69,9 @@ def process_generation(slot: Slot, text: str, finish: str, ref: checks.Reference
     errs = checks.grounding_errors(transcript, items)
     if errs:
         return _fail(rec, "grounding", errs)
+    errs = checks.task_language_errors(transcript, slot.language, items)
+    if errs:
+        return _fail(rec, "task_language", errs)
     errs = checks.case_errors(slot.case, items)
     if errs:
         return _fail(rec, "case", errs)

@@ -15,7 +15,7 @@ from pathlib import Path
 from synth import checks, dataset, pipeline
 from synth.noise import add_noise
 from synth.plan import CASE_SHARES, LANGUAGE_COUNTS, Slot, make_plan, noisy_quota, quotas, trial_plan
-from synth.prompts import generate_messages, label_messages
+from synth.prompts import TASK_LANGUAGE_RULE, generate_messages, label_messages
 from synth.text import labels_agree, same_deadline, same_owner, similarity, token_match, weekday
 
 
@@ -87,6 +87,17 @@ class PlanTest(unittest.TestCase):
         self.assertIn('{"action_items": []}', msgs[0]["content"])
         self.assertIn("Transkript:\nA: b", label_messages("A: b")[1]["content"])
 
+    def test_task_language_rule_in_both_prompts(self):
+        for msgs in (generate_messages(trial_plan(1)[0]), label_messages("A: b")):
+            system = msgs[0]["content"]
+            self.assertIn(TASK_LANGUAGE_RULE, system)
+            self.assertNotIn("in Turkish even", system)
+            self.assertIn("never translat", system.lower())
+        en = next(s for s in trial_plan(20) if s.language == "en")
+        mixed = next(s for s in trial_plan(20) if s.language == "mixed")
+        self.assertIn("Tasks in the label are in English", generate_messages(en)[1]["content"])
+        self.assertIn("language of the sentence where it was said", generate_messages(mixed)[1]["content"])
+
 
 TRANSCRIPT = (
     "Elif Kaya: Depo sayımının raporunu kim hazırlayacak?\n"
@@ -144,6 +155,41 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(dup, {"b": "a"})
 
 
+class TaskLanguageTest(unittest.TestCase):
+    def test_guess_language(self):
+        for t in ["send the invoice to the client", "review the PR", "order new laptops", "update the regular report"]:
+            self.assertEqual(checks.guess_language(t), "en", t)
+        for t in ["sunum slaytlarını hazırlamak", "PR'ı review etmek", "müşteriyi aramak", "teklifi göndermek"]:
+            self.assertEqual(checks.guess_language(t), "tr", t)
+        self.assertIsNone(checks.guess_language("prepare slides"))  # too little to tell: never fails
+
+    def test_conversation_language(self):
+        en = "Selin: Kaan, can you send the invoice to the client today?\nKaan: Sure, I will send it."
+        ok = [item("send the invoice to the client", ["Kaan"], "today")]
+        self.assertEqual(checks.task_language_errors(en, "en", ok), [])
+        self.assertTrue(checks.task_language_errors(en, "en", [item("faturayı müşteriye göndermek", ["Kaan"], "today")]))
+        self.assertEqual(checks.task_language_errors(TRANSCRIPT, "tr", LABEL), [])
+        self.assertTrue(checks.task_language_errors(TRANSCRIPT, "tr", [item("prepare the stock count report", ["Burak"], "perşembe")]))
+
+    def test_mixed_uses_the_sentence_language(self):
+        mixed = (
+            "Selin: Kaan, can you send the invoice to the client today?\n"
+            "Kaan: Sure. Ben de yarın sözleşmeyi Murat'a ileteceğim."
+        )
+        label = [item("send the invoice to the client", ["Kaan"], "today"), item("sözleşmeyi Murat'a iletmek", ["Kaan"], "yarın")]
+        self.assertEqual(checks.task_language_errors(mixed, "mixed", label), [])
+        self.assertEqual(checks.grounding_errors(mixed, label), [])
+        swapped = [item("faturayı müşteriye göndermek", ["Kaan"], "today"), item("forward the contract to Murat", ["Kaan"], "yarın")]
+        self.assertEqual(len(checks.task_language_errors(mixed, "mixed", swapped)), 2)
+
+    def test_deadline_kept_as_spoken_in_any_language(self):
+        t = "Ece: Raporu end of day göndereceğim.\nCan: Tamam."
+        lab = [item("raporu göndermek", ["Ece"], "end of day")]
+        self.assertEqual(checks.task_language_errors(t, "mixed", lab), [])
+        self.assertEqual(checks.grounding_errors(t, lab), [])
+        self.assertTrue(checks.grounding_errors(t, [item("raporu göndermek", ["Ece"], "gün sonu")]))  # translated
+
+
 class NoiseTest(unittest.TestCase):
     def test_noise_keeps_labels_checkable(self):
         for seed in range(50):
@@ -163,6 +209,9 @@ WORDS = (
     "fatura sözleşme tedarik müşteri teklif bütçe sunum rapor tablo sistem kayıt ekip proje stok sipariş kampanya "
     "denetim eğitim bakım arıza sevkiyat ödeme tahsilat ihale belge onay planlama tasarım test sürüm lisans kurulum"
 ).split()
+
+
+EN_WORDS = "invoice contract budget roadmap backlog dashboard vendor audit report schedule pricing release".split()
 
 
 class FakeBackend:
@@ -191,13 +240,24 @@ class FakeBackend:
             lines = [f"{speakers[i % len(speakers)]}: {' '.join(rng.sample(WORDS, 6))}." for i in range(n_lines)]
             a, b = speakers[0], speakers[1]
             label = []
-            if case != "no_tasks":
+            english = "Language: English" in user or "Language: Turkish and English mixed" in user
+            if case != "no_tasks" and english:
+                obj = " ".join(rng.sample(EN_WORDS, 3))
+                lines[0] = f"{a}: I will check the {obj} for the team by Friday."
+                label.append(item(f"check the {obj} for the team", [a], "Friday"))
+            elif case != "no_tasks":
                 lines[0] = f"{a}: {' '.join(rng.sample(WORDS, 4))} işini ben yaparım, cuma teslim ederim."
                 label.append(item(lines[0].split(": ")[1].split(" işini")[0] + " işini yapmak", [a], "cuma"))
-            if case == "shared":
+            if case == "shared" and english:
+                label.append(item("review the pricing together", [a, b], None))
+                lines[-1] = f"{b}: {a} and I will review the pricing together."
+            elif case == "shared":
                 label.append(item("ortak kontrol yapmak", [a, b], None))
                 lines[-1] = f"{b}: Ortak kontrolü {a} ile beraber yaparız."
-            if case == "unowned":
+            if case == "unowned" and english:
+                label.append(item("clean up the archive", [], None))
+                lines[-1] = f"{b}: Someone has to clean up the archive, that is a must."
+            elif case == "unowned":
                 label.append(item("arşivi temizlemek", [], None))
                 lines[-1] = f"{b}: Arşivi temizlemek lazım, evet şart."
             transcript = "\n".join(lines)
@@ -254,8 +314,9 @@ class FinalizeTest(unittest.TestCase):
             for j in range(k + 2):
                 i += 1
                 speaker = f"Kişi{i}"
-                text = f"{speaker}: {' '.join(rng.sample(WORDS, 8))} ben yaparım.\nNur: {' '.join(rng.sample(WORDS, 8))}.\n{speaker}: tamam."
-                label = [] if case == "no_tasks" else [item("iş yapmak", [speaker], None)]
+                text = f"{speaker}: {' '.join(rng.sample(WORDS, 8))}, iş yapmak bende, başka iş de yaparım.\nNur: {' '.join(rng.sample(WORDS, 8))}.\n{speaker}: tamam."
+                task = "do the work" if lang == "en" else "iş yapmak"
+                label = [] if case == "no_tasks" else [item(task, [speaker], None)]
                 recs.append({"id": f"r{i:04d}", "transcript": text, "language": lang, "unsure": False,
                              "note": f"synthetic case={case} noisy={int(j % 5 == 0)} sector=x", "label": {"action_items": label}})
         return recs
@@ -280,7 +341,8 @@ class FinalizeTest(unittest.TestCase):
             for k, it in enumerate(doc["items"]):
                 it["review"]["verdict"] = "drop" if k < 3 else "ok"
             fix = next(it for it in doc["items"][3:] if it["label"])
-            fix["review"].update(verdict="fix", label=[item("başka iş yapmak", fix["label"][0]["owner"], None)])
+            new_task = "do the other work" if fix["language"] == "en" else "başka iş yapmak"
+            fix["review"].update(verdict="fix", label=[item(new_task, fix["label"][0]["owner"], None)])
             path.write_text(json.dumps(doc), encoding="utf-8")
             stats = dataset.finalize(data, n_val=10)
 
@@ -294,7 +356,7 @@ class FinalizeTest(unittest.TestCase):
             dropped = {it["id"] for it in doc["items"][:3]}
             self.assertFalse(dropped & {r["id"] for r in train + val})
             fixed = next(r for r in train + val if r["id"] == fix["id"])
-            self.assertEqual(fixed["label"]["action_items"][0]["task"], "başka iş yapmak")
+            self.assertEqual(fixed["label"]["action_items"][0]["task"], new_task)
             self.assertEqual(Counter(r["language"] for r in val)["tr"], 7)
 
             fix["review"]["label"] = [item("x", ["Olmayan Kişi"], None)]  # owner not in transcript

@@ -13,9 +13,9 @@ LABEL RULES (MeetMind)
 - A question or proposal nobody said yes to is not a task ("deploy edelim mi?").
 - Saying something "needs doing" doesn't make you the owner; the owner must accept it or be given it. A task that the group agrees must be done but nobody takes has owner [].
 - A deadline goes only on the task it was said for.
-- task: short, in Turkish, using the transcript's words (an infinitive phrase such as "sunum slaytlarını hazırlamak"). {task_language_rule}
+- task: short, using the transcript's words (a Turkish infinitive phrase such as "sunum slaytlarını hazırlamak", or an English one such as "prepare the presentation slides"). {task_language_rule}
 - owner: the names of the people responsible, as said in the transcript (a speaker label counts); [] if nobody is named; several names for shared work.
-- deadline: exactly the words that were said ("cuma", "yarın", "20 Ocak", "gelecek hafta pazartesi", "toplantıdan önce"), not converted to a date; null if none. If a deadline or an owner changes during the meeting, the label has only the final one.
+- deadline: exactly the words that were said ("cuma", "yarın", "20 Ocak", "gelecek hafta pazartesi", "toplantıdan önce", "Friday", "end of day", "before the demo"), in the language it was said, not translated, not converted to a date; null if none. If a deadline or an owner changes during the meeting, the label has only the final one.
 - No action items: {{"action_items": []}}.
 
 ANSWER

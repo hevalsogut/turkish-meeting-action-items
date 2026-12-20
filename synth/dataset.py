@@ -24,7 +24,7 @@ VERDICTS = ("ok", "fix", "drop")
 _NOTE = re.compile(r"case=(\S+) noisy=([01])")
 
 REVIEW_HOW_TO = [
-    "Read each transcript and its label against LABELING.md.",
+    "Read each transcript and its label against LABELING.md (tasks in the conversation's language; in mixed meetings, the language of the sentence the task was said in; deadlines as spoken).",
     'Set review.verdict to "ok" (label right), "fix" (put the corrected action_items list in review.label) or "drop" (bad conversation: unnatural, wrong case, unfixable).',
     "review.comment is free text. Do not edit other fields.",
     "Then: python -m synth finalize (see docs/synthetic_data.md).",
@@ -218,7 +218,9 @@ def finalize(data_dir: str | Path = "data", ref: checks.Reference | None = None,
 
     problems = []
     for r in final:
-        errs = checks.record_errors(r) + checks.grounding_errors(r["transcript"], r["label"]["action_items"])
+        items = r["label"]["action_items"]
+        errs = checks.record_errors(r) + checks.grounding_errors(r["transcript"], items)
+        errs += checks.task_language_errors(r["transcript"], r["language"], items)
         if ref is not None:
             errs += checks.leak_errors(r["transcript"], ref)
         problems += [f"{r['id']}: {e}" for e in errs]
