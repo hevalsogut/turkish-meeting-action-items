@@ -2,8 +2,9 @@ Write one meeting transcript and its label.
 
 - Sector / setting: {sector}
 - Speakers ({n_speakers}): {speakers}
-- Length: exactly {n_lines} lines
+- May be mentioned (not present): {others}
+- Length: exactly {n_lines} lines, one turn per line
 - Language: {language_instruction}
 - Situation to show: {case_description}
 
-Pick the topic yourself within the sector; make it specific. Vary how tasks are taken ("ben bakarım", "sen halleder misin?" "olur", "bunu Kaan alsın" "tamam") and how deadlines are said.
+Pick the topic yourself within the sector; make it specific. Vary how tasks are taken ("ben bakarım", "sen halleder misin?" "olur", "bunu sen al" "tamam") and how deadlines are said. Show the situation only through what the speakers say.

@@ -262,7 +262,9 @@ class FakeBackend:
                 lines[-1] = f"{b}: Arşivi temizlemek lazım, evet şart."
             transcript = "\n".join(lines)
             self._remember(transcript, label, seed)
-            out.append((json.dumps({"transcript": transcript, "label": {"action_items": label}}, ensure_ascii=False), "stop"))
+            commitments = [{"line": 1, "who": x["owner"], "what": x["task"]} for x in label]
+            answer = {"transcript": transcript, "commitments": commitments, "label": {"action_items": label}}
+            out.append((json.dumps(answer, ensure_ascii=False), "stop"))
         return out
 
     def _remember(self, transcript, label, seed):
@@ -363,6 +365,220 @@ class FinalizeTest(unittest.TestCase):
             path.write_text(json.dumps(doc), encoding="utf-8")
             with self.assertRaises(ValueError):
                 dataset.finalize(data, n_val=10)
+
+
+# --------------------------------------------------------------------------- trial fixes
+
+
+def _slot(**kw):
+    base = dict(id="x-0001", language="tr", case="simple", noisy=False, sector="lojistik", speakers=("Ayşe", "Kaan"),
+                n_lines=3, full_names=False, seed=1, others=("Defne",))
+    base.update(kw)
+    return Slot(**base)
+
+
+def _gen(transcript, label, commitments=None):
+    if commitments is None:
+        commitments = [{"line": 1, "who": x["owner"], "what": x["task"]} for x in label]
+    return json.dumps({"transcript": transcript, "commitments": commitments, "label": {"action_items": label}}, ensure_ascii=False)
+
+
+SIMPLE = "Ayşe: Kaan, sevkiyat listesini cumaya kadar hazırlar mısın?\nKaan: Olur, hazırlarım.\nAyşe: Süper."
+SIMPLE_LABEL = [item("sevkiyat listesini hazırlamak", ["Kaan"], "cuma")]
+
+
+class NarrationTest(unittest.TestCase):
+    def test_narrating_lines_are_rejected(self):
+        for line in [
+            "Kimse almadı bu işi.", "Kimse söz almıyor.", "Bu öneri reddedildi, geçelim.", "Kimse üstlenmedi, sahipsiz kaldı.",
+            "Nobody volunteers for this.", "No one took the task.", "The proposal was rejected.", "(sessizlik)", "*kimse cevap vermez*",
+        ]:
+            self.assertTrue(checks.narration_errors(f"Ayşe: {line}\nKaan: Tamam."), line)
+
+    def test_natural_lines_pass(self):
+        for line in [
+            "Bu ay olmaz, bütçe yok.", "Bunu ben alırım, kimse merak etmesin.", "Sonra bakarız.", "Not this quarter.",
+            "Kaan, sen bakar mısın?", "I'll take it.", "Saat 17:00'de gönderirim.",
+        ]:
+            self.assertEqual(checks.narration_errors(f"Ayşe: {line}\nKaan: Tamam."), [], line)
+
+    def test_pipeline_drops_narration(self):
+        t = "Ayşe: Arşivi düzenlemek lazım.\nKaan: Evet, şart.\nAyşe: Kimse almadı bu işi ama."
+        rec = pipeline.process_generation(_slot(case="unowned"), _gen(t, [item("arşivi düzenlemek", [], None)]), "stop", None)
+        self.assertEqual(rec["status"], "narration")
+
+    def test_rule_in_generation_prompt(self):
+        system = generate_messages(trial_plan(1)[0])[0]["content"]
+        self.assertIn("kimse almadı bu işi", system)
+        self.assertIn("Nobody narrates", system)
+
+
+class CommitmentsTest(unittest.TestCase):
+    def test_schema_and_prompt_ask_for_every_commitment(self):
+        from synth.prompts import GENERATE_SCHEMA
+
+        self.assertEqual(list(GENERATE_SCHEMA["properties"]), ["transcript", "commitments", "label"])
+        self.assertIn("commitments", GENERATE_SCHEMA["required"])
+        system = generate_messages(trial_plan(1)[0])[0]["content"]
+        self.assertIn("Include commitments that the situation did not ask for", system)
+        self.assertIn("Label every action item in the meeting", system)
+
+    def test_missing_commitments_or_empty_label(self):
+        no_list = json.dumps({"transcript": SIMPLE, "label": {"action_items": SIMPLE_LABEL}}, ensure_ascii=False)
+        self.assertEqual(pipeline.process_generation(_slot(), no_list, "stop", None)["status"], "gen_json")
+        listed = [{"line": 2, "who": ["Kaan"], "what": "liste"}]
+        rec = pipeline.process_generation(_slot(case="rejected_proposal"), _gen(SIMPLE, [], listed), "stop", None)
+        self.assertEqual(rec["status"], "commitments")
+        ok = pipeline.process_generation(_slot(), _gen(SIMPLE, SIMPLE_LABEL), "stop", None)
+        self.assertIsNone(ok["status"])  # ready to relabel
+        self.assertEqual(ok["commitments"][0]["who"], ["Kaan"])
+
+
+class NamesTest(unittest.TestCase):
+    def test_plan_uses_only_the_fixed_list(self):
+        from synth.names import EN_FULL_NAMES, TR_FULL_NAMES, first_name
+
+        allowed = set(TR_FULL_NAMES) | set(EN_FULL_NAMES)
+        allowed |= {first_name(n) for n in allowed}
+        for s in make_plan() + trial_plan(20):
+            self.assertTrue(set(s.names) <= allowed, s.names)
+            self.assertEqual(len({first_name(n) for n in s.names}), len(s.names))  # distinct first names
+            self.assertEqual(len(s.others), 2)
+        self.assertNotIn("Emine Erdoğan", allowed)
+
+    def test_public_figures_and_unplanned_owners(self):
+        self.assertTrue(checks.public_figure_errors("Ayşe: Emine Erdoğan'ın konuşmasını izledin mi?\nKaan: Evet."))
+        self.assertTrue(checks.public_figure_errors("Ayşe: Musk ne dedi?\nKaan: Bilmem."))
+        self.assertEqual(checks.public_figure_errors("Ayşe: Gül, yıldırım gibi gel.\nKaan: Tamam."), [])  # ordinary words
+        self.assertEqual(checks.owner_name_errors([item("x", ["Kaan"]), item("y", ["Defne"])], _slot().names), [])
+        self.assertTrue(checks.owner_name_errors([item("x", ["Mehmet"])], _slot().names))
+        t = "Ayşe: Mehmet halleder.\nKaan: Olur.\nAyşe: Tamam."
+        rec = pipeline.process_generation(_slot(), _gen(t, [item("halletmek", ["Mehmet"], None)]), "stop", None)
+        self.assertEqual(rec["status"], "names")
+
+    def test_old_plan_files_still_load(self):
+        d = _slot().as_json()
+        del d["others"]
+        self.assertEqual(Slot.from_json(d).others, ())
+
+
+class LowercaseTest(unittest.TestCase):
+    LABEL = [item("send the invoice", ["Isabel"], "Friday")]
+
+    def test_english_uses_english_rules(self):
+        t = "Isabel: I will send the invoice by Friday.\nTom: I think that's fine. I'll check it."
+        for seed in range(20):
+            noisy = add_noise(t, self.LABEL, seed, "en")
+            body = " ".join(line.split(": ", 1)[1] for line in noisy.splitlines())
+            self.assertNotIn("ı", body, noisy)
+            self.assertEqual(checks.grounding_errors(noisy, self.LABEL), [])
+
+    def test_turkish_uses_turkish_rules(self):
+        noisy = add_noise("Ayşe: Irmak IŞIK bugün gelir.\nKaan: Tamam.", [], 3, "tr")
+        self.assertIn("ırmak", noisy)
+
+    def test_mixed_goes_by_clause(self):
+        t = "Isabel: I will send the invoice by Friday, tamam mı?\nKaan: Tamam. I think saat 17:00 olur, Irmak da gelsin."
+        noisy = add_noise(t, self.LABEL, 0, "mixed")
+        self.assertIn("i will send", noisy)
+        self.assertIn("i think", noisy)
+        self.assertIn("ırmak", noisy)
+        self.assertIn("17:00", noisy)  # times stay whole
+
+
+class DeadlinePhraseTest(unittest.TestCase):
+    def test_times_and_suffixes(self):
+        t = "Ayşe: Raporu yarın saat 17:00'ye kadar atarsın değil mi?\nKaan: Atarım."
+        self.assertEqual(checks.grounding_errors(t, [item("raporu atmak", ["Kaan"], "yarın saat 17:00")]), [])
+        self.assertEqual(checks.grounding_errors(t, [item("raporu atmak", ["Kaan"], "yarın")]), [])
+        self.assertTrue(checks.grounding_errors(t, [item("raporu atmak", ["Kaan"], "yarın saat 18:00")]))
+        self.assertTrue(checks.grounding_errors(t, [item("raporu atmak", ["Kaan"], "saat 17:00 yarın")]))  # order counts
+        t2 = "Ayşe: Toplantıdan önce bitir.\nKaan: Olur."
+        self.assertEqual(checks.grounding_errors(t2, [item("bitirmek", ["Kaan"], "toplantıdan önce")]), [])
+        self.assertTrue(checks.grounding_errors(t2, [item("bitirmek", ["Kaan"], "toplantıdan sonra")]))
+
+    def test_bare_deadline_forms(self):
+        en = "Ayşe: Can you send it by Friday?\nKaan: Sure, by the end of the day."
+        self.assertEqual(checks.grounding_errors(en, [item("send it", ["Kaan"], "Friday")]), [])
+        self.assertEqual(checks.grounding_errors(en, [item("send it", ["Kaan"], "end of the day")]), [])
+        tr = "Ayşe: 20 Ocak'a kadar teslim et.\nKaan: Ay sonuna kadar da faturayı keserim."
+        self.assertEqual(checks.grounding_errors(tr, [item("teslim etmek", ["Kaan"], "20 Ocak"), item("faturayı kesmek", ["Kaan"], "ay sonu")]), [])
+
+    def test_noisy_time_still_found(self):
+        t = "Ayşe: Raporu yarın saat 17:00'de gönder.\nKaan: Tamam, gönderirim."
+        lab = [item("raporu göndermek", ["Kaan"], "yarın saat 17:00")]
+        for seed in range(20):
+            self.assertEqual(checks.grounding_errors(add_noise(t, lab, seed, "tr"), lab), [])
+
+
+class SplitTurnsTest(unittest.TestCase):
+    def test_one_line_transcript_is_split(self):
+        one = "Ayşe: Kaan, sevkiyat listesini cumaya kadar hazırlar mısın? Kaan: Olur, hazırlarım. Ayşe: Süper."
+        self.assertEqual(checks.split_turns(one, ["Ayşe", "Kaan"]), SIMPLE)
+        rec = pipeline.process_generation(_slot(), _gen(one, SIMPLE_LABEL), "stop", None)
+        self.assertIsNone(rec["status"])
+        self.assertEqual(rec["transcript"], SIMPLE)
+
+    def test_only_planned_names_split(self):
+        t = "Ayşe Akyamaç: Not: saat 17:00. Kaan: Tamam.\nKaan: Ayşe Akyamaç: olur mu?"
+        self.assertEqual(
+            checks.split_turns(t, ["Ayşe Akyamaç", "Kaan"]).splitlines(),
+            ["Ayşe Akyamaç: Not: saat 17:00.", "Kaan: Tamam.", "Kaan:", "Ayşe Akyamaç: olur mu?"],
+        )
+
+    def test_unsplittable_one_liner_is_rejected_before_relabel(self):
+        rec = pipeline.process_generation(_slot(), _gen("Ayşe ve Kaan listeyi konuştu, Kaan hazırlayacak.", SIMPLE_LABEL), "stop", None)
+        self.assertEqual(rec["status"], "transcript")
+        self.assertNotIn("relabel_raw", rec)
+
+
+class RelabelPromptTest(unittest.TestCase):
+    def test_full_rules_and_examples(self):
+        system = label_messages("A: b")[0]["content"]
+        for must in [
+            "infinitive", "-mek/-mak", "bare verb",  # task form
+            '"cumaya kadar" -> "cuma"', '"by Friday" -> "Friday"', "toplantıdan önce",  # deadline without suffixes
+            "keeps owner []",  # unowned
+            "Saying that something needs doing does not make someone the owner",
+            "only the final owner", "EXAMPLES (invented)", '"owner": ["Nil"]', '"owner": []',
+        ]:
+            self.assertIn(must, system)
+
+    def test_generator_and_relabel_share_the_rules(self):
+        from synth.prompts import rules
+
+        self.assertIn(rules(), label_messages("A: b")[0]["content"])
+        self.assertIn(rules(), generate_messages(trial_plan(1)[0])[0]["content"])
+
+    def test_examples_are_invented(self):
+        # no example may come from MeetMind's scored files: the leak check rejects copies
+        from synth.prompts import rules
+
+        lines = [l.split("->")[0] for l in rules().splitlines() if l[:2].strip(". ").isdigit()]
+        self.assertEqual(len(lines), 7)
+
+
+class AgreementTest(unittest.TestCase):
+    GEN = [item("sevkiyat listesini hazırlamak", ["Kaan"], "cuma"), item("depoyu aramak", ["Ayşe"], None)]
+
+    def test_owner_and_deadline_pairing_counts(self):
+        other_words = [item("Ayşe calls the warehouse", ["Ayşe"], None), item("prepare the shipping list", ["Kaan"], "cumaya kadar")]
+        self.assertEqual(labels_agree(self.GEN, other_words), (True, "agree_owner_deadline"))
+        self.assertEqual(labels_agree(self.GEN, self.GEN)[1], "agree")
+
+    def test_still_disagrees(self):
+        self.assertFalse(labels_agree(self.GEN, self.GEN[:1])[0])  # count
+        swapped = [item("x", ["Ayşe"], "cuma"), item("y", ["Kaan"], None)]
+        self.assertFalse(labels_agree(self.GEN, swapped)[0])  # deadline on the other person's task
+        self.assertFalse(labels_agree(self.GEN, [item("x", [], "cuma"), item("y", ["Ayşe"], None)])[0])  # owner lost
+
+    def test_pipeline_keeps_the_generator_label(self):
+        rec = pipeline.process_generation(_slot(), _gen(SIMPLE, SIMPLE_LABEL), "stop", None)
+        relabel = json.dumps({"action_items": [item("prepare the list", ["Kaan"], "cuma")]})
+        pipeline.process_relabel(rec, relabel, "stop")
+        self.assertEqual(rec["status"], "ok")
+        self.assertEqual(rec["agreement"], "agree_owner_deadline")
+        self.assertEqual(rec["label"], SIMPLE_LABEL)
 
 
 if __name__ == "__main__":

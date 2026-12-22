@@ -58,9 +58,26 @@ def process_generation(slot: Slot, text: str, finish: str, ref: checks.Reference
     errs = checks.items_errors(items)
     if errs:
         return _fail(rec, "gen_json", errs)
-    clean = "\n".join(line.strip() for line in obj["transcript"].strip().splitlines() if line.strip())
-    rec["transcript_clean"] = clean
+    commitments = obj.get("commitments")
+    if not isinstance(commitments, list):
+        return _fail(rec, "gen_json", ["answer has no commitments list"])
+    rec["commitments"] = commitments
     rec["label"] = items
+    # A transcript written on one line ("A: ... B: ...") is split on the planned speakers' turns.
+    clean = checks.split_turns(obj["transcript"].strip(), slot.speakers)
+    clean = "\n".join(line.strip() for line in clean.splitlines() if line.strip())
+    rec["transcript_clean"] = clean
+    errs = checks.transcript_errors(clean, slot)
+    if errs:
+        return _fail(rec, "transcript", errs)
+    errs = checks.narration_errors(clean)
+    if errs:
+        return _fail(rec, "narration", errs)
+    errs = checks.public_figure_errors(clean) + checks.owner_name_errors(items, slot.names)
+    if errs:
+        return _fail(rec, "names", errs)
+    if commitments and not items:
+        return _fail(rec, "commitments", [f"{len(commitments)} commitments listed but the label is empty"])
     transcript = add_noise(clean, items, slot.seed, slot.language) if slot.noisy else clean
     rec["transcript"] = transcript
     errs = checks.transcript_errors(transcript, slot)
@@ -69,7 +86,7 @@ def process_generation(slot: Slot, text: str, finish: str, ref: checks.Reference
     errs = checks.grounding_errors(transcript, items)
     if errs:
         return _fail(rec, "grounding", errs)
-    errs = checks.task_language_errors(transcript, slot.language, items)
+    errs = checks.task_language_errors(clean, slot.language, items)
     if errs:
         return _fail(rec, "task_language", errs)
     errs = checks.case_errors(slot.case, items)
@@ -94,6 +111,9 @@ def process_relabel(rec: dict, text: str, finish: str) -> dict:
     ok, why = labels_agree(rec["label"], items)
     if not ok:
         return _fail(rec, "disagree", [why])
+    # The generator's label is kept either way; "agreement" says how the relabel agreed
+    # ("agree" or "agree_owner_deadline": same owners and deadlines, other task wording).
+    rec["agreement"] = why
     rec["status"], rec["reasons"] = "ok", []
     return rec
 

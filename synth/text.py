@@ -38,6 +38,7 @@ STOPWORDS = frozenset(
 )
 # In deadlines "önce"/"sonra" change the meaning and "gün" counts ("3 gün içinde").
 DEADLINE_STOPWORDS = STOPWORDS - {"önce", "sonra", "gün", "günü"}
+DEADLINE_STOPWORDS_TEXT = " ".join(sorted(DEADLINE_STOPWORDS))
 
 WEEKDAYS = ("pazartesi", "salı", "çarşamba", "perşembe", "cuma", "cumartesi", "pazar")
 _WEEKDAY_ENDING = re.compile(
@@ -50,6 +51,58 @@ _NEGATION = re.compile(r"...m[ea](?:m[ea]|d[ıiuü]|y[ae]c[ae]k|z(?![ıiuüae])|
 def turkish_lower(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     return text.replace("I", "ı").replace("İ", "i").lower()
+
+
+def english_lower(text: str) -> str:
+    return unicodedata.normalize("NFC", text).lower()
+
+
+def lower(text: str, language: str) -> str:
+    """Lowercase with the rules of the text's language: Turkish maps I->ı and İ->i, English
+    maps I->i ("I'll" must not become "ıll")."""
+    return english_lower(text) if language == "en" else turkish_lower(text)
+
+
+_TIME_SEP = re.compile(r"(?<=\d)[:.](?=\d)")
+
+
+def phrase_tokens(text: str | None) -> list[str]:
+    """Words for checking that a phrase occurs in a transcript: like tokens(), but times and
+    dates stay one word with the separator removed ("17:00" -> "1700", "15.01" -> "1501", the
+    same as a noisy "1700"), and dotted/dotless i are folded (ı -> i), so Turkish and English
+    lowercasing of a name ("Isabel" -> "ısabel" / "isabel") compare equal."""
+    text = _TIME_SEP.sub("", turkish_lower(text or ""))
+    for a in _APOSTROPHES:
+        text = text.replace(a, "")
+    text = "".join(ch if ch.isalnum() else " " for ch in text)
+    return [w.replace("ı", "i") for w in text.split() if not _FILLER.match(w)]
+
+
+# Not part of a deadline phrase: "cumaya kadar" = "cuma", "by Friday" = "Friday".
+PHRASE_SKIP = frozenset(w.replace("ı", "i") for w in DEADLINE_STOPWORDS_TEXT.split()) | {"by", "until", "till"}
+
+
+def phrase_in(phrase: str | None, text: str, max_gap: int = 2) -> bool:
+    """The phrase's words occur in the text in order, each up to suffixes, with at most max_gap
+    other words between two of them (cuma -> "cuma gününe kadar"; "yarın saat 17:00" ->
+    "yarın saat 17:00'de"; "end of day" -> "by the end of the day")."""
+    want = [w for w in phrase_tokens(phrase) if w not in PHRASE_SKIP]
+    if not want:
+        return True
+    have = phrase_tokens(text)
+    for start, tok in enumerate(have):
+        if not token_match(want[0], tok):
+            continue
+        pos, ok = start, True
+        for w in want[1:]:
+            nxt = next((j for j in range(pos + 1, min(len(have), pos + 2 + max_gap)) if token_match(w, have[j])), None)
+            if nxt is None:
+                ok = False
+                break
+            pos = nxt
+        if ok:
+            return True
+    return False
 
 
 def tokens(text: str | None, *, drop_fillers: bool = True) -> list[str]:
@@ -180,19 +233,49 @@ def match_tasks(a: Sequence[str], b: Sequence[str], threshold: float = MATCH_THR
     return sorted((c, r) if swap else (r, c) for r, c in pairs)
 
 
+def _perfect_matching(n: int, ok) -> bool:
+    """Is there a one-to-one pairing of n left items with n right items where ok(i, j) for every
+    pair? Exact search over subsets (labels have a handful of items)."""
+    @lru_cache(maxsize=None)
+    def go(i: int, used: int) -> bool:
+        if i == n:
+            return True
+        return any(not used >> j & 1 and ok(i, j) and go(i + 1, used | 1 << j) for j in range(n))
+
+    return go(0, 0)
+
+
+AGREE_TASKS = "agree"  # tasks, owners and deadlines all pair up
+AGREE_OWNER_DEADLINE = "agree_owner_deadline"  # same items by owner and deadline; task wording differs
+
+
 def labels_agree(a: Sequence[dict], b: Sequence[dict]) -> tuple[bool, str]:
-    """Two labels (lists of {"task", "owner", "deadline"}) agree when every item pairs up
-    one-to-one and each pair has the same owner and the same deadline. Returns (agree, reason)."""
+    """Two labels (lists of {"task", "owner", "deadline"}) agree when they have the same number
+    of items and either
+    - every task pairs up one-to-one (MeetMind's matching) with the same owner and deadline
+      (reason "agree"), or
+    - the items pair up one-to-one on owner and deadline alone, whatever the task wording
+      (reason "agree_owner_deadline"): two phrasings of the same task often share too few words
+      for the matcher, while the owner and deadline show it is the same set of commitments.
+    Returns (agree, reason); on disagreement the reason says why."""
     if len(a) != len(b):
         return False, f"item count {len(a)} vs {len(b)}"
     if not a:
-        return True, "both empty"
+        return True, AGREE_TASKS
+    why = ""
     pairs = match_tasks([x["task"] for x in a], [y["task"] for y in b])
     if len(pairs) != len(a):
-        return False, f"only {len(pairs)} of {len(a)} tasks match"
+        why = f"only {len(pairs)} of {len(a)} tasks match"
     for i, j in pairs:
+        if why:
+            break
         if not same_owner(a[i]["owner"], b[j]["owner"]):
-            return False, f"owner differs: {a[i]['owner']} vs {b[j]['owner']}"
-        if not same_deadline(a[i]["deadline"], b[j]["deadline"]):
-            return False, f"deadline differs: {a[i]['deadline']!r} vs {b[j]['deadline']!r}"
-    return True, "agree"
+            why = f"owner differs: {a[i]['owner']} vs {b[j]['owner']}"
+        elif not same_deadline(a[i]["deadline"], b[j]["deadline"]):
+            why = f"deadline differs: {a[i]['deadline']!r} vs {b[j]['deadline']!r}"
+    if not why:
+        return True, AGREE_TASKS
+    same = lambda i, j: same_owner(a[i]["owner"], b[j]["owner"]) and same_deadline(a[i]["deadline"], b[j]["deadline"])  # noqa: E731
+    if _perfect_matching(len(a), same):
+        return True, AGREE_OWNER_DEADLINE
+    return False, why + "; owners and deadlines do not pair up either"

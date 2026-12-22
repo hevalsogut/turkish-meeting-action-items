@@ -2,7 +2,8 @@
 
 A noisy transcript keeps its "Speaker:" labels (MeetMind's diarization writes them), and the
 text after each label is turned into what an ASR draft often looks like:
-- lowercase (Turkish rules) and no punctuation, apostrophes included (Burak'a -> buraka);
+- lowercase with the language's rules (Turkish I->ı, English I->i; per clause in mixed meetings)
+  and no punctuation, apostrophes included (Burak'a -> buraka); times stay whole (17:00);
 - some misspelled words: dropped Turkish letters (ş->s, ı->i, ğ->g), spoken forms
   (yapacağım -> yapıcam), a doubled or dropped letter, "de/da" joined or split;
 - an occasional filler (ee, ıı / uh, um).
@@ -18,7 +19,8 @@ from __future__ import annotations
 import random
 import re
 
-from .text import token_match, tokens, turkish_lower
+from .checks import guess_language
+from .text import lower, phrase_tokens, token_match
 
 _ASCII_FOLD = str.maketrans({"ş": "s", "ı": "i", "ğ": "g", "ç": "c", "ö": "o", "ü": "u"})
 _SPOKEN = [
@@ -57,25 +59,50 @@ def _misspell(word: str, rng: random.Random, language: str) -> str:
 
 
 def protected_tokens(label_items: list[dict]) -> list[str]:
+    """Owner-name and deadline words, as phrase_tokens (ı folded, times kept whole)."""
     out: list[str] = []
     for item in label_items:
         for name in item.get("owner") or []:
-            out += tokens(name)
-        out += tokens(item.get("deadline"))
+            out += phrase_tokens(name)
+        out += phrase_tokens(item.get("deadline"))
     return out
+
+
+_ENGLISH_I = re.compile(r"(?<![\w'’])I(?=['’](?:m|ll|ve|d)\b|(?![\w'’]))")
+_CLAUSE = re.compile(r"(?<=[.?!,;])\s+")
+
+
+def _clauses(text: str, language: str) -> list[tuple[str, str]]:
+    """(clause, its language). In a mixed meeting each clause gets its own guess, so an English
+    "I'll" is lowercased to "i'll" and a Turkish "Irmak" to "ırmak"; unclear clauses count as
+    Turkish. Other meetings use their own language throughout."""
+    if language != "mixed":
+        return [(text, language)]
+    text = _ENGLISH_I.sub("i", text)  # "I think saat 17:00 olur": the English pronoun inside a Turkish clause
+    return [(c, guess_language(c) or "tr") for c in _CLAUSE.split(text) if c.strip()]
+
+
+def _strip(raw: str) -> str:
+    """Letters and digits only, but a ':' or '.' between digits stays (17:00, 15.01)."""
+    return "".join(
+        ch for i, ch in enumerate(raw)
+        if ch.isalnum() or (ch in ":." and 0 < i < len(raw) - 1 and raw[i - 1].isdigit() and raw[i + 1].isdigit())
+    )
 
 
 def noisy_text(text: str, rng: random.Random, language: str, protect: list[str], p_word: float = 0.12) -> str:
     words = []
-    for raw in turkish_lower(text).split():
-        w = "".join(ch for ch in raw if ch.isalnum())
-        if not w:
-            continue
-        keep = any(token_match(w, p) or w.startswith(p) for p in protect)
-        if not keep and not w.isdigit() and rng.random() < p_word:
-            w = _misspell(w, rng, language)
-        words.append(w)
-    # "de/da/ki" joined to or split from the previous word, as ASR drafts often do
+    for clause, lang in _clauses(text, language):
+        for raw in lower(clause, lang).split():
+            w = _strip(raw)
+            if not w:
+                continue
+            key = "".join(phrase_tokens(w))
+            keep = any(token_match(key, p) or key.startswith(p) for p in protect)
+            if not keep and not any(ch.isdigit() for ch in w) and rng.random() < p_word:
+                w = _misspell(w, rng, lang)
+            words.append(w)
+    # "de/da" joined to the previous word, as ASR drafts often do
     i = 1
     while i < len(words):
         if words[i] in ("de", "da") and rng.random() < 0.3:

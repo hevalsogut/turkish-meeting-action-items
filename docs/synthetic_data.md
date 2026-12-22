@@ -32,8 +32,10 @@ the generation metadata is in `note` (`synthetic case=shared noisy=0 sector=loji
 
 Language and case are crossed in exact quotas per cell (`synth/plan.py: quotas()`, e.g. 70 tr
 simple, 15 en shared, 8 mixed unowned). Each conversation has 2–4 speakers and 3–12 lines and is
-set in one of 45 sectors; speaker names come from Turkish and English name pools (25 % with
-surnames).
+set in one of 45 sectors. Names come only from a fixed list of invented full names
+(`synth/names.py`: common first names with invented surnames, so no combination is a real
+public figure): 25 % of conversations use full names, the rest first names. Each conversation
+also gets two names that the speakers may mention; no other person may be named.
 
 ## Generator: Qwen3.8-27B
 
@@ -72,23 +74,42 @@ plan ──> generate (T=0.9) ──> noise (code, 20 %) ──> code checks ─
 ```
 
 1. **Plan** (`python -m synth plan`): about 900 slots (quota × 1.8 per cell, because examples get
-   dropped), each with a language, case, noise flag, sector, speaker names, line count and seed.
+   dropped), each with a language, case, noise flag, sector, speaker names, the two names that may
+   be mentioned, line count and seed.
    Deterministic (seed 0).
 2. **Generate**: the model writes the conversation and its label in one JSON answer
-   (`prompts/generate_system.txt`, `generate_user.txt`, `cases.json`). The prompt has the labeling
-   rules and the case description. It has no examples: MeetMind's pilot/test conversations are
-   never shown to the model.
+   (`prompts/generate_system.txt`, `generate_user.txt`, `cases.json`, and the shared
+   `rules.txt`). The answer has three keys in order: `transcript`, `commitments` (every line where
+   someone takes, is given or shares a task, or the group agrees one must be done, including ones
+   the case did not ask for), then `label`, which must have an item for each. Listing them first
+   is what makes the label cover commitments the case did not plan. Speakers must never narrate
+   the case ("kimse almadı bu işi"). The rules' examples are invented: MeetMind's pilot/test
+   conversations are never shown to the model.
 3. **Noise** (`synth/noise.py`, for noisy slots): the text after each `Speaker:` label is
-   lowercased, loses all punctuation, and gets a few Whisper-like misspellings (dropped Turkish
+   lowercased with its language's rules (English `I` → `i`, Turkish `I` → `ı`; per clause in mixed
+   meetings, and the English pronoun `I` always `i`), loses all punctuation except in times
+   (`17:00` stays), and gets a few Whisper-like misspellings (dropped Turkish
    letters, spoken forms like `yapıcam`, doubled or dropped letters, `de/da` joined) and a filler or
    two. Done by code rather than by the model, so the rate is controlled. Owner names and deadline
    words are never misspelled, so the label still fits the transcript.
-4. **Code checks** (`synth/checks.py`), on the final (possibly noisy) transcript:
-   - valid JSON with exactly MeetMind's keys and types; task ≤ 14 words; no owner listed twice;
-   - every line is `Speaker: text`; 3–12 lines; 2–4 speakers, all of them planned, all talking;
+4. **Code checks** (`synth/checks.py`). They run before the relabel, so a rejected example costs
+   no relabel:
+   - valid JSON with exactly MeetMind's keys and types, plus a `commitments` list; task ≤ 14
+     words; no owner listed twice;
+   - a transcript written on one line (`"Ayşe: ... Kaan: ..."`) is first split on the planned
+     speakers' `Name:` turns (other colons, like `17:00` or `Not:`, stay); then every line is
+     `Speaker: text`; 3–12 lines; 2–4 speakers, all of them planned, all talking;
+   - **no narration**: no line describes the case from outside (`kimse almadı bu işi`, `kimse söz
+     almıyor`, `bu öneri reddedildi`, `nobody volunteers`, `the proposal was rejected`), and no stage
+     directions (text in brackets or asterisks). Checked on the clean transcript;
+   - **names**: every owner is a planned speaker or a planned mentionable name, and no known
+     public figure's surname appears (`synth/names.py: PUBLIC_FIGURES`, a safety net);
+   - commitments listed but the label is empty: rejected;
    - **owners appear in the transcript** (speaker labels count; Turkish suffixes allowed: `Can'a`);
-   - **deadline words appear in the transcript** (up to suffixes; `kadar` and the like ignored), so a
-     translated deadline fails: deadlines stay as spoken, in whatever language they were said;
+   - **the deadline appears as a phrase**: its words in order, up to suffixes, at most two other
+     words between them, `kadar`/`by`/`until` ignored, and times and dates kept whole
+     (`yarın saat 17:00` is found in `yarın saat 17:00'ye kadar`; `00` is not a word of its own).
+     A translated deadline fails: deadlines stay as spoken, in whatever language they were said;
    - **task language** (LABELING.md, "Task language"): Turkish tasks in `tr` meetings, English in
      `en`. In `mixed` meetings a task must be in the language of the sentence it shares the most words
      with, and a task that shares no words with any sentence (a translation) fails. A small heuristic
@@ -99,12 +120,22 @@ plan ──> generate (T=0.9) ──> noise (code, 20 %) ──> code checks ─
      item with owner `[]`; simple → every item owned);
    - **not close to MeetMind's pilot/test files** (below).
 5. **Relabel**: the same model labels the final transcript alone, at temperature 0, with
-   `prompts/label_system.txt`. This prompt has the same rules as MeetMind's evaluation prompt,
-   plus a note that the text may come from ASR.
-6. **Agree?** (`synth/text.py: labels_agree`): same number of items. Every task pairs one-to-one
-   at similarity ≥ 0.5, and each pair has the same owners and the same deadline, under MeetMind's
-   matching rules (suffix-tolerant words, weekdays, negation, `önce`/`sonra`). The example is
-   dropped if the labels disagree. `synth/text.py` reimplements those rules from MeetMind's
+   `prompts/label_system.txt`. It gets the full rules and the invented examples from
+   `prompts/rules.txt`, the same text the generator gets: infinitive task form, deadline without
+   case ending and without `kadar`/`by`/`until`, final owner and deadline after a change, owner
+   `[]` for an agreed task nobody took, and "needs doing" does not make an owner. It also gets a
+   note that the text may come from ASR.
+6. **Agree?** (`synth/text.py: labels_agree`): the same number of items, and either
+   - every task pairs one-to-one at similarity ≥ 0.5 with the same owners and deadline, under
+     MeetMind's matching rules (suffix-tolerant words, weekdays, negation, `önce`/`sonra`)
+     (`agree`), or
+   - the items pair one-to-one on owner and deadline alone, whatever the task wording
+     (`agree_owner_deadline`). Two phrasings of the same task often share too few words for the
+     matcher.
+
+   The generator's label is kept either way. The agreement kind goes into `note`, and
+   `review.md` flags `agree_owner_deadline` items so that their task wording gets a look. The
+   example is dropped if the labels disagree. `synth/text.py` reimplements those rules from MeetMind's
    README, because MeetMind is private and this repo is public.
 7. **Select** (`python -m synth select`): removes near-duplicates among passing candidates, then
    fills every (language, case) cell to its quota with its noisy share. A cell short of candidates
@@ -160,6 +191,9 @@ python -m synth finalize --meetmind ../meet-mind
 
 ## Known limits
 
+- **Owner-and-deadline agreement is looser.** When two items share an owner and a deadline (say, two
+  tasks by the same person with no deadline), any two tasks pair up. The relabel then only
+  confirms that the counts, owners and deadlines match. The review flags these items.
 - **Self-agreement is not correctness.** The generator and the relabeler are the same model, so
   they can share an error and still agree (e.g. both treat a proposal as accepted). The human
   review (150 examples) is the real quality check. If its drop or fix rate is high, change the

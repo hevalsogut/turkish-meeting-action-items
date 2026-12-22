@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .plan import LINES, SPEAKERS, Slot
-from .text import deadline_tokens, normalize, token_match, tokens
+from .names import PUBLIC_FIGURES
+from .text import english_lower, normalize, phrase_in, phrase_tokens, same_person, tokens, turkish_lower
 
 RECORD_KEYS = {"id", "transcript", "label", "unsure", "note"}
 OPTIONAL_KEYS = {"language"}
@@ -138,18 +139,89 @@ def _name_in(name_tok: str, transcript_toks: Sequence[str]) -> bool:
 
 
 def grounding_errors(transcript: str, items: Sequence[dict]) -> list[str]:
-    """Owners and deadline words must appear in the transcript (speaker labels count)."""
-    toks = tokens(transcript)
+    """Owners appear in the transcript (speaker labels count) and each deadline appears as a
+    phrase: its words in order, up to suffixes, "kadar"/"by"/"until" ignored, times kept whole
+    ("yarın saat 17:00" is found in "yarın saat 17:00'de"; its "00" is not a word of its own)."""
+    toks = phrase_tokens(transcript)
     errors = []
     for i, it in enumerate(items):
         for name in it["owner"]:
-            missing = [t for t in tokens(name) if not _name_in(t, toks)]
-            if missing:
+            if not all(_name_in(t, toks) for t in phrase_tokens(name)):
                 errors.append(f"action_items[{i}]: owner {name!r} not in transcript")
-        for w in deadline_tokens(it["deadline"]):
-            if not any(token_match(w, t) for t in toks):
-                errors.append(f"action_items[{i}]: deadline word {w!r} not in transcript")
+        if it["deadline"] is not None and not phrase_in(it["deadline"], transcript):
+            errors.append(f"action_items[{i}]: deadline {it['deadline']!r} not in transcript as a phrase")
     return errors
+
+
+def owner_name_errors(items: Sequence[dict], allowed: Sequence[str]) -> list[str]:
+    """Owners must be people from the plan (speakers or the people they may mention)."""
+    return [
+        f"action_items[{i}]: owner {name!r} is not a planned name"
+        for i, it in enumerate(items)
+        for name in it["owner"]
+        if not any(same_person(name, a) for a in allowed)
+    ]
+
+
+def public_figure_errors(transcript: str) -> list[str]:
+    toks = tokens(transcript)
+    hits = sorted({f for f in PUBLIC_FIGURES if _name_in(f, toks)})
+    return [f"names a public figure: {', '.join(hits)}"] if hits else []
+
+
+# ------------------------------------------------------------------ narration
+
+# Speakers must not describe the meeting from outside ("kimse almadı bu işi"): the model writes
+# these to make the case obvious, and a trained model would learn to rely on them.
+_NARRATION = [
+    re.compile(
+        r"\bkimse(?:ler)?\b.{0,40}?\b(?:al(?:ma|mı)|üstlen(?:me|mi)|sahiplen(?:me|mi)|söz\s+al(?:ma|mı)|gönüllü\s+ol(?:ma|mu)"
+        r"|cevap\s+ver(?:me|mi)|yanıt\s+ver(?:me|mi)|ses\s+çıkar(?:ma|mı)|kabul\s+et(?:me|mi)|el\s+kaldır(?:ma|mı)|ilgilen(?:me|mi))"
+    ),
+    re.compile(r"\b(?:öneri|teklif|fikir)\w*\s+(?:reddedil|kabul\s+edilme|havada\s+kal|cevapsız\s+kal|yanıtsız\s+kal)"),
+    re.compile(r"\bsahipsiz\s+kal"),
+    re.compile(r"\b(?:sessizlik|sessiz\s+kalır|kimse\s+konuşmuyor)\b"),
+    re.compile(
+        r"\b(?:nobody|no\s+one|no-one)\b.{0,30}?\b(?:volunteer|take|took|pick|claim|accept|answer|respond|repl|step|sign)"
+    ),
+    re.compile(r"\b(?:proposal|suggestion|idea|offer)\s+(?:is|was|gets|got|has\s+been)\s+(?:rejected|ignored|declined|dropped|turned\s+down)"),
+    re.compile(r"\b(?:silence|pause|everyone\s+nods|nobody\s+speaks)\b"),
+]
+_STAGE = re.compile(r"[()\[\]*]")
+
+
+def narration_errors(transcript: str) -> list[str]:
+    """Lines that narrate the case or carry stage directions. Run on the clean transcript."""
+    errors = []
+    for n, (_, text) in enumerate(speaker_lines(transcript) or [], 1):
+        if _STAGE.search(text):
+            errors.append(f"line {n}: stage direction or text in brackets")
+            continue
+        low = turkish_lower(text) + " " + english_lower(text)
+        if any(p.search(low) for p in _NARRATION):
+            errors.append(f"line {n}: narrates the situation")
+    return errors
+
+
+# ------------------------------------------------------------------ turns written on one line
+
+
+def split_turns(transcript: str, speakers: Sequence[str]) -> str:
+    """Puts every "Name:" turn of a planned speaker on its own line ("A: x B: y" -> two lines).
+    Only the planned speaker names split, so "saat 17:00" and "Not: ..." stay put."""
+    alts = "|".join(re.escape(s) for s in sorted(speakers, key=len, reverse=True))
+    if not alts:
+        return transcript
+    turn = re.compile(rf"(?<![\w'’])(?:{alts}):")
+    out = []
+    for line in transcript.splitlines():
+        cuts = [m.start() for m in turn.finditer(line) if m.start() > 0]
+        start = 0
+        for c in cuts:
+            out.append(line[start:c].strip())
+            start = c
+        out.append(line[start:].strip())
+    return "\n".join(x for x in out if x)
 
 
 # ------------------------------------------------------------------ task language (LABELING.md)
@@ -171,7 +243,8 @@ def guess_language(text: str) -> str | None:
     """"tr", "en", or None when there is too little to tell. A small heuristic for task-sized
     texts: Turkish letters, Turkish infinitive/verb endings and function words vs English ones."""
     tr = en = 0
-    for w in tokens(text):
+    # English lowercasing, so "I'll" is not read as Turkish "ıll"; Turkish words keep ç ğ ı ö ş ü.
+    for w in tokens(english_lower(text)):
         if _TR_LETTERS & set(w) or w in _TR_WORDS or _TR_ENDING.search(w):
             tr += 1
         elif w in _EN_WORDS or _EN_ENDING.search(w):

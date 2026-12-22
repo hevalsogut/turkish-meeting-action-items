@@ -12,6 +12,8 @@ import math
 import random
 from dataclasses import asdict, dataclass
 
+from .names import EN_FULL_NAMES, TR_FULL_NAMES, first_name
+
 TOTAL = 500
 LANGUAGE_COUNTS = {"tr": 350, "en": 100, "mixed": 50}
 CASE_SHARES = {
@@ -41,24 +43,7 @@ SECTORS = [
     "lojistik depo yönetimi", "denizcilik ve liman", "startup kurucu ekibi", "kamu ihale birimi",
 ]
 
-TR_NAMES = [
-    "Ayşe", "Mehmet", "Fatma", "Mustafa", "Emine", "Ahmet", "Hatice", "Ali", "Zeynep", "Hüseyin", "Elif", "Haluk",
-    "Merve", "İbrahim", "Büşra", "Murat", "Esra", "Ömer", "Seda", "Emre", "Gizem", "Oğuz", "Tuğba", "Serkan",
-    "Derya", "Kemal", "Aslı", "Cem", "Pınar", "Barış", "Gül", "Volkan", "Nur", "Onur", "Ebru", "Kaan", "Sibel",
-    "Tolga", "İrem", "Baran", "Ceren", "Umut", "Melike", "Can", "Gökhan", "Yasemin", "Erkan", "Dilek", "Furkan",
-    "Şule", "Levent", "Özlem", "Sinan", "Bahar", "Koray", "Nazlı", "Selim", "Hande", "Tuncay", "Ece", "Yiğit",
-    "Gülşen", "Batuhan", "Çağla", "Mert", "Sevgi", "Arda", "Leyla", "Doğan", "Şeyma", "Rıza", "Gülay", "Taner",
-]
-TR_SURNAMES = [
-    "Yılmaz", "Kaya", "Demir", "Şahin", "Çelik", "Yıldız", "Yıldırım", "Öztürk", "Aydın", "Özdemir", "Arslan",
-    "Doğan", "Kılıç", "Aslan", "Çetin", "Kara", "Koç", "Kurt", "Özkan", "Şimşek", "Polat", "Erdoğan", "Güneş",
-]
-EN_NAMES = [
-    "James", "Emma", "Oliver", "Sophie", "Daniel", "Grace", "Liam", "Chloe", "Noah", "Hannah", "Ethan", "Lucy",
-    "Ryan", "Megan", "Adam", "Olivia", "Ben", "Amelia", "Sam", "Priya", "Raj", "Anna", "Marco", "Sara", "Tom",
-    "Nina", "Lukas", "Maria", "David", "Julia", "Kevin", "Laura", "Chris", "Elena", "Mark", "Isabel",
-]
-EN_SURNAMES = ["Smith", "Taylor", "Brown", "Wilson", "Clark", "Walker", "Hughes", "Patel", "Müller", "Rossi"]
+N_OTHERS = 2  # people the speakers may mention (not present), from the same name list
 
 
 @dataclass(frozen=True)
@@ -72,15 +57,21 @@ class Slot:
     n_lines: int
     full_names: bool
     seed: int
+    others: tuple[str, ...] = ()  # people who may be mentioned; only these and the speakers have names
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return self.speakers + self.others
 
     def as_json(self) -> dict:
         d = asdict(self)
         d["speakers"] = list(self.speakers)
+        d["others"] = list(self.others)
         return d
 
     @classmethod
     def from_json(cls, d: dict) -> Slot:
-        return cls(**{**d, "speakers": tuple(d["speakers"])})
+        return cls(**{**d, "speakers": tuple(d["speakers"]), "others": tuple(d.get("others", ()))})
 
 
 def _round_table(row_totals: dict[str, int], col_shares: dict[str, float]) -> dict[tuple[str, str], int]:
@@ -118,16 +109,24 @@ def noisy_quota(cell_quota: int) -> int:
     return round(cell_quota * NOISY_SHARE)
 
 
-def _speakers(rng: random.Random, language: str, n: int) -> tuple[tuple[str, ...], bool]:
+def _people(rng: random.Random, language: str, n: int) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
+    """Speakers and mentionable others from the fixed invented-name list, distinct first names.
+    English meetings mix in a few Turkish names (international teams)."""
     full = rng.random() < 0.25
-    if language == "en":
-        pool, surnames = EN_NAMES + rng.sample(TR_NAMES, 6), EN_SURNAMES  # international teams
-    else:
-        pool, surnames = TR_NAMES, TR_SURNAMES
-    names = rng.sample(pool, n)
-    if full:
-        names = [f"{x} {rng.choice(surnames)}" for x in names]
-    return tuple(names), full
+    pool = list(EN_FULL_NAMES) + rng.sample(TR_FULL_NAMES, 6) if language == "en" else list(TR_FULL_NAMES)
+    if language == "mixed":
+        pool += rng.sample(EN_FULL_NAMES, 6)
+    rng.shuffle(pool)
+    picked, seen = [], set()
+    for name in pool:
+        if first_name(name) not in seen:
+            picked.append(name)
+            seen.add(first_name(name))
+        if len(picked) == n + N_OTHERS:
+            break
+    if not full:
+        picked = [first_name(x) for x in picked]
+    return tuple(picked[:n]), tuple(picked[n:]), full
 
 
 def make_plan(oversample: float = OVERSAMPLE, total: int = TOTAL, seed: int = 0, prefix: str = "syn") -> list[Slot]:
@@ -140,7 +139,7 @@ def make_plan(oversample: float = OVERSAMPLE, total: int = TOTAL, seed: int = 0,
         n_noisy = math.ceil(noisy_quota(q) * oversample)
         for k in range(n):
             n_spk = rng.randint(*SPEAKERS)
-            speakers, full = _speakers(rng, language, n_spk)
+            speakers, others, full = _people(rng, language, n_spk)
             n_lines = rng.randint(max(LINES[0], n_spk), LINES[1])
             slots.append(
                 Slot(
@@ -153,10 +152,11 @@ def make_plan(oversample: float = OVERSAMPLE, total: int = TOTAL, seed: int = 0,
                     n_lines=n_lines,
                     full_names=full,
                     seed=rng.randrange(2**31),
+                    others=others,
                 )
             )
     rng.shuffle(slots)
-    return [Slot(**{**s.as_json(), "speakers": s.speakers, "id": f"{prefix}-{i:04d}"}) for i, s in enumerate(slots, 1)]
+    return [Slot.from_json({**s.as_json(), "id": f"{prefix}-{i:04d}"}) for i, s in enumerate(slots, 1)]
 
 
 def trial_plan(n: int = 20, seed: int = 0) -> list[Slot]:
@@ -168,7 +168,7 @@ def trial_plan(n: int = 20, seed: int = 0) -> list[Slot]:
     for i in range(n):
         language = langs[i % len(langs)]
         n_spk = rng.randint(*SPEAKERS)
-        speakers, full = _speakers(rng, language, n_spk)
+        speakers, others, full = _people(rng, language, n_spk)
         slots.append(
             Slot(
                 id=f"trial-{i + 1:04d}",
@@ -180,6 +180,7 @@ def trial_plan(n: int = 20, seed: int = 0) -> list[Slot]:
                 n_lines=rng.randint(max(LINES[0], n_spk), LINES[1]),
                 full_names=full,
                 seed=rng.randrange(2**31),
+                others=others,
             )
         )
     return slots

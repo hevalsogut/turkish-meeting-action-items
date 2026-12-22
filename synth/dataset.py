@@ -22,6 +22,7 @@ from .plan import LANGUAGE_COUNTS, REVIEW_COUNT, TOTAL, VAL_COUNT, noisy_quota, 
 
 VERDICTS = ("ok", "fix", "drop")
 _NOTE = re.compile(r"case=(\S+) noisy=([01])")
+_AGREEMENT = re.compile(r"agreement=(\S+)")
 
 REVIEW_HOW_TO = [
     "Read each transcript and its label against LABELING.md (tasks in the conversation's language; in mixed meetings, the language of the sentence the task was said in; deadlines as spoken).",
@@ -38,7 +39,7 @@ def to_record(c: dict) -> dict:
         "transcript": c["transcript"],
         "language": s["language"],
         "unsure": False,
-        "note": f"synthetic case={s['case']} noisy={int(s['noisy'])} sector={s['sector']}",
+        "note": f"synthetic case={s['case']} noisy={int(s['noisy'])} agreement={c.get('agreement', 'agree')} sector={s['sector']}",
         "label": {"action_items": c["label"]},
     }
 
@@ -133,7 +134,8 @@ def review_doc(records: Sequence[dict]) -> dict:
     for r in records:
         lang, case, noisy = meta(r)
         items.append({
-            "id": r["id"], "language": lang, "case": case, "noisy": noisy, "transcript": r["transcript"],
+            "id": r["id"], "language": lang, "case": case, "noisy": noisy,
+            "agreement": (_AGREEMENT.search(r.get("note") or "") or [None, "agree"])[1], "transcript": r["transcript"],
             "label": r["label"]["action_items"], "review": {"verdict": None, "label": None, "comment": ""},
         })
     return {"how_to": REVIEW_HOW_TO, "items": items}
@@ -142,7 +144,8 @@ def review_doc(records: Sequence[dict]) -> dict:
 def review_markdown(doc: dict) -> str:
     out = ["# Review: synthetic examples", "", *[f"- {h}" for h in doc["how_to"]], ""]
     for it in doc["items"]:
-        out += [f"## {it['id']} · {it['language']} · {it['case']}{' · noisy' if it['noisy'] else ''}", "", "```text", it["transcript"], "```", ""]
+        flag = " · relabel agreed on owners/deadlines only: check the task wording" if it.get("agreement") == "agree_owner_deadline" else ""
+        out += [f"## {it['id']} · {it['language']} · {it['case']}{' · noisy' if it['noisy'] else ''}{flag}", "", "```text", it["transcript"], "```", ""]
         if not it["label"]:
             out.append("_No action items._")
         for a in it["label"]:
@@ -221,6 +224,7 @@ def finalize(data_dir: str | Path = "data", ref: checks.Reference | None = None,
         items = r["label"]["action_items"]
         errs = checks.record_errors(r) + checks.grounding_errors(r["transcript"], items)
         errs += checks.task_language_errors(r["transcript"], r["language"], items)
+        errs += checks.narration_errors(r["transcript"]) + checks.public_figure_errors(r["transcript"])
         if ref is not None:
             errs += checks.leak_errors(r["transcript"], ref)
         problems += [f"{r['id']}: {e}" for e in errs]
