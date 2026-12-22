@@ -597,5 +597,46 @@ class AgreementTest(unittest.TestCase):
         self.assertEqual(rec["label"], SIMPLE_LABEL)
 
 
+
+class MaxNumSeqsTest(unittest.TestCase):
+    def setUp(self):
+        import os
+
+        from synth import vllm_backend
+
+        self.vb, self.os = vllm_backend, os
+        self.saved = os.environ.pop(vllm_backend.MAX_NUM_SEQS_ENV, None)
+
+    def tearDown(self):
+        self.os.environ.pop(self.vb.MAX_NUM_SEQS_ENV, None)
+        if self.saved is not None:
+            self.os.environ[self.vb.MAX_NUM_SEQS_ENV] = self.saved
+
+    def test_default_env_and_flag(self):
+        self.assertEqual(self.vb.resolve_max_num_seqs(), 32)  # starts on a 40 GB A100 (vLLM's 256 did not)
+        self.os.environ[self.vb.MAX_NUM_SEQS_ENV] = "48"
+        self.assertEqual(self.vb.resolve_max_num_seqs(), 48)
+        self.assertEqual(self.vb.resolve_max_num_seqs(16), 16)  # the CLI flag wins over the env var
+
+    def test_bad_values(self):
+        self.os.environ[self.vb.MAX_NUM_SEQS_ENV] = "lots"
+        with self.assertRaises(ValueError):
+            self.vb.resolve_max_num_seqs()
+        with self.assertRaises(ValueError):
+            self.vb.resolve_max_num_seqs(0)
+
+    def test_cli_flag_parses(self):
+        from unittest import mock
+
+        from synth import __main__ as cli
+
+        seen = {}
+        with mock.patch.object(cli, "cmd_generate", side_effect=lambda a: seen.update(vars(a)) or 0):
+            cli.main(["generate", "--no-leak-check", "--max-num-seqs", "8"])
+            self.assertEqual(seen["max_num_seqs"], 8)
+            cli.main(["generate", "--no-leak-check"])
+            self.assertIsNone(seen["max_num_seqs"])  # then the env var or 32 applies
+
+
 if __name__ == "__main__":
     unittest.main()

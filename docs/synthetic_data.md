@@ -50,7 +50,9 @@ using them to train another model is allowed.
 **Why this one:**
 - Fits one Colab GPU: 27B parameters, about 56 GB in BF16, which fits the G4 (RTX PRO 6000,
   96 GB) and an 80 GB A100; the FP8 checkpoint (about 30 GB) fits a 40 GB A100. `synth/vllm_backend.py`
-  picks BF16 at 75 GB of VRAM or more and FP8 below.
+  picks BF16 at 75 GB of VRAM or more and FP8 below. vLLM runs at most 32 sequences at once by default (`--max-num-seqs`,
+  `SYNTH_MAX_NUM_SEQS` or `MAX_NUM_SEQS` in the notebook): with vLLM's own default of 256, the FP8
+  model does not start on a 40 GB A100 ("exceeds available Mamba cache blocks (62)").
 - Runs on vLLM: the model card gives `vllm serve` and links a vLLM recipe; a current PyPI release is
   enough (Qwen3.5 needed a nightly build).
 - Multilingual (the card claims 201 languages and dialects; Turkish is not named in it, so the trial
