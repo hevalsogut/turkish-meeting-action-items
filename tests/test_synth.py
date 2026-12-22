@@ -562,9 +562,25 @@ class AgreementTest(unittest.TestCase):
     GEN = [item("sevkiyat listesini hazırlamak", ["Kaan"], "cuma"), item("depoyu aramak", ["Ayşe"], None)]
 
     def test_owner_and_deadline_pairing_counts(self):
-        other_words = [item("Ayşe calls the warehouse", ["Ayşe"], None), item("prepare the shipping list", ["Kaan"], "cumaya kadar")]
+        other_words = [item("depo sorumlusuyla telefonda görüşmek", ["Ayşe"], None), item("prepare the shipping list", ["Kaan"], "cumaya kadar")]
         self.assertEqual(labels_agree(self.GEN, other_words), (True, "agree_owner_deadline"))
         self.assertEqual(labels_agree(self.GEN, self.GEN)[1], "agree")
+
+    def test_no_deadline_pair_needs_a_shared_content_word(self):
+        # no deadline on either side and nothing in common: not the same task
+        no_shared = [item("sevkiyat listesini hazırlamak", ["Kaan"], "cuma"), item("Ayşe calls the warehouse", ["Ayşe"], None)]
+        ok, why = labels_agree(self.GEN, no_shared)
+        self.assertFalse(ok)
+        self.assertIn("do not pair up", why)
+        # one shared word, up to suffixes (depoyu = depo): agreement
+        self.assertEqual(labels_agree(self.GEN, [self.GEN[0], item("depo sorumlusuyla görüşmek", ["Ayşe"], None)])[1], "agree_owner_deadline")
+        # only function words in common ("the", "to") do not count
+        a = [item("send the quote to the client", ["Tom"], None)]
+        self.assertFalse(labels_agree(a, [item("book the room to start", ["Tom"], None)])[0])
+        # English and Turkish lowercasing fold together: "Invoice" = "invoice"
+        self.assertTrue(labels_agree([item("Invoice approval", ["Tom"], None)], [item("chase invoice sign-off", ["Tom"], None)])[0])
+        # with a deadline, owner and deadline are enough evidence (no shared word needed)
+        self.assertEqual(labels_agree([item("depoyu aramak", ["Ayşe"], "cuma")], [item("call the warehouse", ["Ayşe"], "cuma")])[1], "agree_owner_deadline")
 
     def test_still_disagrees(self):
         self.assertFalse(labels_agree(self.GEN, self.GEN[:1])[0])  # count

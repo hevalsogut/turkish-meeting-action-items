@@ -131,7 +131,9 @@ plan ──> generate (T=0.9) ──> noise (code, 20 %) ──> code checks ─
      (`agree`), or
    - the items pair one-to-one on owner and deadline alone, whatever the task wording
      (`agree_owner_deadline`). Two phrasings of the same task often share too few words for the
-     matcher.
+     matcher. A pair with no deadline on either side must also share at least one content word
+     between the two task texts (function words dropped, up to suffixes, Turkish and English
+     lowercasing folded together: `depoyu` = `depo`, `Invoice` = `invoice`).
 
    The generator's label is kept either way. The agreement kind goes into `note`, and
    `review.md` flags `agree_owner_deadline` items so that their task wording gets a look. The
@@ -191,9 +193,10 @@ python -m synth finalize --meetmind ../meet-mind
 
 ## Known limits
 
-- **Owner-and-deadline agreement is looser.** When two items share an owner and a deadline (say, two
-  tasks by the same person with no deadline), any two tasks pair up. The relabel then only
-  confirms that the counts, owners and deadlines match. The review flags these items.
+- **Owner-and-deadline agreement is looser.** When two items share an owner and a deadline, the
+  task texts are not compared, so a different task by the same person with the same deadline
+  still pairs up. Pairs with no deadline must share at least one content word, but one word is
+  little evidence. The review flags these items.
 - **Self-agreement is not correctness.** The generator and the relabeler are the same model, so
   they can share an error and still agree (e.g. both treat a proposal as accepted). The human
   review (150 examples) is the real quality check. If its drop or fix rate is high, change the

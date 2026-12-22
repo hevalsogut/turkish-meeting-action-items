@@ -245,6 +245,24 @@ def _perfect_matching(n: int, ok) -> bool:
     return go(0, 0)
 
 
+# Function words that do not count as a shared content word (folded: ı -> i).
+_CONTENT_SKIP = frozenset(w.replace("ı", "i") for w in STOPWORDS) | frozenset(
+    "with at from about this that these those it its is are be will can up out into onto off".split()
+)
+
+
+def content_words(text: str | None) -> list[str]:
+    """Content words for the shared-word test: Turkish/English lowercasing folded together
+    (ı -> i, so "Invoice" and "invoice" are one word), times kept whole, function words dropped."""
+    return [w for w in phrase_tokens(text) if w not in _CONTENT_SKIP]
+
+
+def share_content_word(a: str, b: str) -> bool:
+    """At least one content word in common, up to suffixes (depoyu = depo)."""
+    wb = content_words(b)
+    return any(token_match(x, y) for x in content_words(a) for y in wb)
+
+
 AGREE_TASKS = "agree"  # tasks, owners and deadlines all pair up
 AGREE_OWNER_DEADLINE = "agree_owner_deadline"  # same items by owner and deadline; task wording differs
 
@@ -257,6 +275,8 @@ def labels_agree(a: Sequence[dict], b: Sequence[dict]) -> tuple[bool, str]:
     - the items pair up one-to-one on owner and deadline alone, whatever the task wording
       (reason "agree_owner_deadline"): two phrasings of the same task often share too few words
       for the matcher, while the owner and deadline show it is the same set of commitments.
+      A pair with no deadline on either side carries less evidence, so it must also share at
+      least one content word between the two task texts.
     Returns (agree, reason); on disagreement the reason says why."""
     if len(a) != len(b):
         return False, f"item count {len(a)} vs {len(b)}"
@@ -275,7 +295,14 @@ def labels_agree(a: Sequence[dict], b: Sequence[dict]) -> tuple[bool, str]:
             why = f"deadline differs: {a[i]['deadline']!r} vs {b[j]['deadline']!r}"
     if not why:
         return True, AGREE_TASKS
-    same = lambda i, j: same_owner(a[i]["owner"], b[j]["owner"]) and same_deadline(a[i]["deadline"], b[j]["deadline"])  # noqa: E731
+    def same(i: int, j: int) -> bool:
+        x, y = a[i], b[j]
+        if not same_owner(x["owner"], y["owner"]) or not same_deadline(x["deadline"], y["deadline"]):
+            return False
+        if not deadline_tokens(x["deadline"]) and not deadline_tokens(y["deadline"]):
+            return share_content_word(x["task"], y["task"])
+        return True
+
     if _perfect_matching(len(a), same):
         return True, AGREE_OWNER_DEADLINE
     return False, why + "; owners and deadlines do not pair up either"
