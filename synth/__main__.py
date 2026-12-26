@@ -1,7 +1,7 @@
 """Command line:
 
     python -m synth plan      [--trial N] [--out data/work/plan.jsonl]
-    python -m synth generate  --meetmind PATH [--plan data/work/plan.jsonl] [--model ...]   (GPU)
+    python -m synth generate  --meetmind PATH [--plan data/work/plan.jsonl] [--model ...] [--max-num-seqs N]   (GPU)
     python -m synth select    [--candidates data/work/candidates.jsonl]
     python -m synth finalize  --meetmind PATH
     python -m synth report    [--candidates data/work/candidates.jsonl]
@@ -51,7 +51,8 @@ def cmd_generate(args) -> int:
     ref = _ref(args)
     from .vllm_backend import VLLMBackend
 
-    backend = VLLMBackend(args.model)
+    backend = VLLMBackend(args.model, max_num_seqs=args.max_num_seqs)
+    print(f"model {backend.name}, max_num_seqs {backend.max_num_seqs}")
     stats = pipeline.run(slots, backend, args.candidates, ref, batch_size=args.batch_size)
     print(dict(stats))
     return 0
@@ -106,6 +107,10 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--no-leak-check", action="store_true")
     a.add_argument("--model", default=None, help="default: Qwen3.8-27B, FP8 below 75 GB of VRAM")
     a.add_argument("--batch-size", type=int, default=64)
+    a.add_argument(
+        "--max-num-seqs", type=int, default=None,
+        help="sequences vLLM runs at once (default: $SYNTH_MAX_NUM_SEQS, else 32, which starts on a 40 GB A100)",
+    )
     a.set_defaults(func=cmd_generate)
 
     a = sub.add_parser("report")

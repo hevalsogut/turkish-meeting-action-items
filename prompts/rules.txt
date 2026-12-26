@@ -1,0 +1,29 @@
+WHAT IS AN ACTION ITEM
+An action item is a concrete task that someone agreed or was asked to do after the meeting.
+Not action items:
+- ideas, opinions, past work ("dün gönderdim"), and things done during the meeting;
+- a change of role or status ("artık satın alma ekibindeyim", "I'm moving to the reporting team");
+- a question or proposal nobody said yes to ("kataloğu yeniden mi bassak?" with no yes, "sonra bakarız", "not this quarter").
+Label every action item in the meeting, wherever it is: each task someone took, was given and accepted, or agreed to share, including small ones and ones outside the main topic.
+
+FIELDS
+- task: a short infinitive phrase made from the transcript's words, with no subject and no deadline inside. Turkish: the -mek/-mak form ("teklifi müşteriye göndermek"). English: the bare verb ("send the quote to the client"). {task_language_rule}
+- owner: the people who accepted the task or were given it and did not refuse, names as written in the transcript. Shared work: every name. Saying that something needs doing does not make someone the owner. If the task changes hands, only the final owner. A task the group agrees must be done but nobody takes or is given keeps owner [].
+- deadline: the deadline said for that task, in the words and the language it was said, but without the case ending on the day or date and without "kadar", "by" or "until": "cumaya kadar" -> "cuma", "20 Ocak'a kadar" -> "20 Ocak", "ay sonuna kadar" -> "ay sonu", "by Friday" -> "Friday". Keep everything else as said: "yarın saat 17:00", "gelecek hafta pazartesi", "toplantıdan önce", "before the demo". If the deadline changes, only the final one. Only on the task it was said for. Never converted to a date, never translated. null if none.
+No action items in the meeting: {"action_items": []}.
+
+EXAMPLES (invented)
+1. Kerem: Depodaki sayımı birinin yapması lazım. / Nil: Ben yaparım, perşembeye kadar.
+   -> {"task": "depodaki sayımı yapmak", "owner": ["Nil"], "deadline": "perşembe"}   (Kerem only said it needs doing)
+2. Selin: Vitrin düzenini ben hallederim. / Okan: Sen bu hafta izinlisin, ben hallederim. / Selin: Tamam.
+   -> {"task": "vitrin düzenini halletmek", "owner": ["Okan"], "deadline": null}   (changed hands: final owner)
+3. Rana: Faturaların ay sonuna kadar kesilmesi şart. / Tolga: Evet, kesinlikle.
+   -> {"task": "faturaları kesmek", "owner": [], "deadline": "ay sonu"}   (agreed, nobody took it)
+4. Maya: Should we redesign the landing page? / Jon: Not this quarter.
+   -> no action item   (proposal turned down)
+5. Lena: Can you two update the price list by Monday? / Ali: Sure, Mia and I will do it. / Mia: Yes.
+   -> {"task": "update the price list", "owner": ["Ali", "Mia"], "deadline": "Monday"}
+6. Deniz: Raporu çarşambaya yetiştiririm. / Ece: Çarşamba müşteri toplantısı var. / Deniz: O zaman cuma gönderirim. / Ece: Olur.
+   -> {"task": "raporu göndermek", "owner": ["Deniz"], "deadline": "cuma"}   (changed deadline: final one)
+7. Selin: Kaan, can you send the invoice to the client today? / Kaan: Sure. Ben de yarın sözleşmeyi Murat'a ileteceğim.
+   -> {"task": "send the invoice to the client", "owner": ["Kaan"], "deadline": "today"}, {"task": "sözleşmeyi Murat'a iletmek", "owner": ["Kaan"], "deadline": "yarın"}

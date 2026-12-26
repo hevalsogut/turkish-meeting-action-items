@@ -41,10 +41,26 @@ LABEL_SCHEMA = {
     "required": ["action_items"],
     "additionalProperties": False,
 }
+COMMITMENT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "line": {"type": "integer"},
+        "who": {"type": "array", "items": {"type": "string"}},
+        "what": {"type": "string"},
+    },
+    "required": ["line", "who", "what"],
+    "additionalProperties": False,
+}
+# "commitments" comes between the transcript and the label: the model lists every commitment it
+# wrote before labelling, so the label does not miss the ones the case did not ask for.
 GENERATE_SCHEMA = {
     "type": "object",
-    "properties": {"transcript": {"type": "string"}, "label": LABEL_SCHEMA},
-    "required": ["transcript", "label"],
+    "properties": {
+        "transcript": {"type": "string"},
+        "commitments": {"type": "array", "items": COMMITMENT_SCHEMA},
+        "label": LABEL_SCHEMA,
+    },
+    "required": ["transcript", "commitments", "label"],
     "additionalProperties": False,
 }
 
@@ -57,12 +73,25 @@ def case_descriptions() -> dict[str, str]:
     return json.loads(_read("cases.json"))
 
 
+def fill(template: str, **values: object) -> str:
+    """Replaces {name} for the given names only, so JSON braces in prompts need no escaping."""
+    for k, v in values.items():
+        template = template.replace("{" + k + "}", str(v))
+    return template
+
+
+def rules() -> str:
+    return fill(_read("rules.txt"), task_language_rule=TASK_LANGUAGE_RULE)
+
+
 def generate_messages(slot: Slot) -> list[dict]:
-    system = _read("generate_system.txt").format(task_language_rule=TASK_LANGUAGE_RULE)
-    user = _read("generate_user.txt").format(
+    system = fill(_read("generate_system.txt"), rules=rules())
+    user = fill(
+        _read("generate_user.txt"),
         sector=slot.sector,
         n_speakers=len(slot.speakers),
         speakers=", ".join(slot.speakers),
+        others=", ".join(slot.others) or "nobody",
         n_lines=slot.n_lines,
         language_instruction=LANGUAGE_INSTRUCTIONS[slot.language],
         case_description=case_descriptions()[slot.case],
@@ -71,8 +100,8 @@ def generate_messages(slot: Slot) -> list[dict]:
 
 
 def label_messages(transcript: str) -> list[dict]:
-    system = _read("label_system.txt").format(task_language_rule=TASK_LANGUAGE_RULE)
-    user = _read("label_user.txt").format(transcript=transcript)
+    system = fill(_read("label_system.txt"), rules=rules())
+    user = fill(_read("label_user.txt"), transcript=transcript)
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
